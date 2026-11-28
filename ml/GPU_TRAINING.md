@@ -32,7 +32,8 @@ For reference, the old colour/texture PlateItems found 47% of items at IoU 0.5 o
 | --- | --- | --- | --- |
 | v1: MobileNetV3, one softmax, 6 epochs at 192 px, frozen half | 85.2 | 69.2 | 71.3 |
 | Two-head MobileNetV3, 30 epochs, full fine-tune | 85.2 | 68.7 | 72.3 |
-| Two-head EfficientNetV2-S, 20 of 30 epochs (shipped, 39 MB) | 87.3 | 71.7 | 72.7 |
+| Two-head EfficientNetV2-S, 20 of 30 epochs (run 1) | 87.3 | 71.7 | 72.7 |
+| Two-head EfficientNetV2-S, full 30 epochs (run 2, shipped, 39 MB) | 88.6 | 72.0 | 73.2 |
 
 ### End to end (`python -m foodclass.endtoend`, all 7,462 FoodSeg103 val items)
 
@@ -42,7 +43,8 @@ Pipeline: segmenter, then app-style crops of the proposed regions, then classifi
 | --- | --- | --- | --- | --- |
 | v1 | 48.8% | 72.5% | 61.8% | 69.4% |
 | Two-head MobileNetV3 | 50.1% | 74.4% | 66.9% | 69.0% |
-| Two-head EfficientNetV2-S | 51.6% | 76.6% | 70.2% | 72.1% |
+| Two-head EfficientNetV2-S, run 1 (20 epochs) | 51.6% | 76.6% | 70.2% | 72.1% |
+| Two-head EfficientNetV2-S, run 2 (30 epochs, shipped) | 51.9% | 77.1% | 71.4% | 72.6% |
 
 What the numbers say:
 - **The segmenter is the big gain.**
@@ -65,3 +67,19 @@ What the numbers say:
 - **Real-plate evaluation:** collect FoodScans from the phone and compare old vs new on real plates.
 - **Finish the EfficientNetV2-S run** once the data loading is fixed, or train a teacher and distill it.
 - **Generated training plates and a learned "not food / unsure" option.**
+
+# GPU training run 2 (RunPod, 2026-11-28)
+
+- **Hardware:** one A100 PCIe pod with 12 vCPUs, in US-MO-1, at $2.09/h, for about 3 h.
+- **Cost:** about $6.50, plus a few cents for the CPU pod that fetched the results.
+- **What changed:** crop morphology now uses a distance transform (`crops._morph`), which made training about 3x faster (≈ 570 img/s instead of ≈ 180). EfficientNetV2-S finished all 30 epochs in 81 min.
+- **Outcome:**
+  - EfficientNetV2-S got its full 30 epochs and is now shipped.
+  - Two-head MobileNetV3 was retrained; its scores match run 1.
+  - ConvNeXt-Tiny never ran because the pod's budget stop fired first.
+- **Where things are:**
+  - Results: `ml/data/gpu-run-2/` (gitignored).
+  - End to end: `ml/foodclass/endtoend-gpu-run-2.json`.
+  - The volume and pods are deleted.
+
+**What it says:** the extra epochs bought only +0.3 points end to end, and +1.2 on noisy masks. The classifier has plateaued on this data. The bottleneck is now the segmenter, which finds 67% of items, and the gap between dataset photos and real plates. More epochs or a bigger backbone on the same data won't move it much.
