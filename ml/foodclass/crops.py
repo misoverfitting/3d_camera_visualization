@@ -11,7 +11,7 @@ from __future__ import annotations
 import random
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 PADDING = 0.125
 DIM = 0.35
@@ -42,12 +42,14 @@ def crop(image: Image.Image, box: list[float], mask: np.ndarray | None, padding:
 
 
 def _morph(mask: np.ndarray, radius: int, grow: bool) -> np.ndarray:
+    """Dilate or erode by a disc of `radius` px. A Euclidean distance transform costs the
+    same at any radius (PIL's Max/MinFilter is quadratic in it, ~200 ms per crop here)."""
     if radius <= 0:
         return mask
-    size = 2 * radius + 1
-    image = Image.fromarray(mask.astype(np.uint8) * 255)
-    image = image.filter(ImageFilter.MaxFilter(size) if grow else ImageFilter.MinFilter(size))
-    return np.asarray(image) > 127
+    from scipy import ndimage
+    if grow:
+        return ndimage.distance_transform_edt(~mask) <= radius
+    return ndimage.distance_transform_edt(mask) > radius
 
 
 def _blob(shape: tuple[int, int], rng: random.Random, scale: float) -> np.ndarray:

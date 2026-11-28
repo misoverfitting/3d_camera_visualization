@@ -25,8 +25,8 @@ log() { echo "$(date -u +%FT%TZ) $*" | tee -a $STATUS; }
 save_results() {
   cp -f $REPO/ml/data/foodseg/*-metrics.json $REPO/ml/data/foodclass/*-metrics.json $W/results/ 2>/dev/null
   cp -f $REPO/ml/data/foodseg/*.pt $W/results/ 2>/dev/null
-  for f in checkpoint.pt effv2.pt convnext.pt; do
-    [ -f $REPO/ml/data/foodclass/$f ] && cp -f $REPO/ml/data/foodclass/$f $W/results/foodclass-$f
+  for f in $REPO/ml/data/foodclass/*.pt; do
+    [ -f "$f" ] && [ "$(basename $f)" != checkpoint-teacher.pt ] && cp -f "$f" $W/results/foodclass-$(basename $f)
   done
   cp -f $REPO/ml/data/foodclass/nutrition5k.json $W/results/ 2>/dev/null
   sync
@@ -95,10 +95,18 @@ log "run started on ${RUNPOD_POD_ID:-?} ($CPUS cpus, max ${MAX_HOURS}h)"
 stage setup setup || { finish "setup failed"; exit 1; }
 stage download download || { finish "download failed"; exit 1; }
 stage prepare prepare || { finish "prepare failed"; exit 1; }
-# Most important first, so a time limit still leaves the main results.
-stage seg-lraspp seg --arch lraspp --epochs ${SEG_EPOCHS:-80} --batch 32
-stage cls-mobilenet cls --arch mobilenet_v3_large --epochs ${CLS_EPOCHS:-30} --batch 256 --lr 1e-3
-stage seg-deeplabv3 seg --arch deeplabv3 --epochs ${SEG_EPOCHS:-80} --batch 32 --out dl.pt
-stage cls-effv2 cls --arch efficientnet_v2_s --epochs ${CLS_EPOCHS:-30} --batch 128 --lr 5e-4 --out effv2.pt
+# STAGES picks what to train, most important first so a time limit still leaves the main
+# results. Run 1 trained all four of the first; run 2 retrains classifiers only.
+STAGES=${STAGES:-"seg-lraspp cls-mobilenet seg-deeplabv3 cls-effv2"}
+for name in $STAGES; do
+  case $name in
+    seg-lraspp) stage $name seg --arch lraspp --epochs ${SEG_EPOCHS:-80} --batch 32 ;;
+    seg-deeplabv3) stage $name seg --arch deeplabv3 --epochs ${SEG_EPOCHS:-80} --batch 32 --out dl.pt ;;
+    cls-mobilenet) stage $name cls --arch mobilenet_v3_large --epochs ${CLS_EPOCHS:-30} --batch 256 --lr 1e-3 --out mnv3.pt ;;
+    cls-effv2) stage $name cls --arch efficientnet_v2_s --epochs ${CLS_EPOCHS:-30} --batch 128 --lr 5e-4 --out effv2.pt ;;
+    cls-convnext) stage $name cls --arch convnext_tiny --epochs ${CLS_EPOCHS:-30} --batch 128 --lr 4e-4 --out convnext.pt ;;
+    *) log "unknown stage $name" ;;
+  esac
+done
 kill $WATCHDOG 2>/dev/null
 finish "all stages ran"
