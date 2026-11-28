@@ -16,7 +16,7 @@ Use a real plate or bowl of food on a table, in decent light.
 2. **Tap the middle of the plate.**
 3. **Circle the plate slowly.** Walk or reach around it, keeping the plate in the middle of the screen. Get some views from higher up and some lower down. The **Coverage** number goes up as you go. Follow the hints if it says "Slow down" or "Keep the plate in the middle".
 4. Tap **Finish scan**. Check that the outline drawn on the screen follows the plate's edge.
-5. Tap **Use this plate & identify food**. After a few seconds it shows what it thinks the food is ("Looks like …") and lists the items it found, each with a color.
+5. Tap **Use this plate & identify food**. After a few seconds it shows what it thinks the food is ("Looks like …") and lists the items it found, each with a color. Each item shows a rough size ("≈ 9 × 6 cm"); Pro iPhones also show its height.
 
 If something goes wrong, tap **Restart** and try again. It's fine if the app gets the food wrong; that's exactly what we want to learn about.
 
@@ -24,7 +24,7 @@ If something goes wrong, tap **Restart** and try again. It's fine if the app get
 
 - **Variety:** different dishes, mixed plates, bowls, takeout, snacks.
 - **One scan per plate is plenty.** A second scan from a different angle is a bonus.
-- **Write down what the food actually was** if the app gets it wrong (a quick note in your message is fine).
+- **Fix wrong names.** Under each item, tap the right name if it's one of the suggestions. Otherwise tap **Other…** and type it ("grilled chicken", "white rice"). If it outlined something that isn't food, tap **Not food**. You can fix the dish name the same way. Your fixes are saved with the scan and are the most useful thing you can give us.
 
 ## Send your scans
 

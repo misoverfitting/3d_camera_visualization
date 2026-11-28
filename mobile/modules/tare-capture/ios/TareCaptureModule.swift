@@ -55,6 +55,10 @@ public class TareCaptureModule: Module {
         }
       }
     }.runOnQueue(.main)
+    AsyncFunction("demoCorrect") { (index: Int?, label: String?) throws -> [String: Any] in
+      guard let view = TareCaptureView.current else { throw RimTapException("The camera is not open.") }
+      return try view.demoCorrect(index: index, label: label)
+    }.runOnQueue(.main)
     AsyncFunction("demoProbe") { TareCaptureView.current?.demoProbe() }.runOnQueue(.main)
     AsyncFunction("demoAdjustTable") { (deltaMm: Double) in TareCaptureView.current?.demoAdjustTable(deltaMm) }.runOnQueue(.main)
     AsyncFunction("demoNudge") { (deltaMm: Double) in TareCaptureView.current?.demoNudge(deltaMm) }.runOnQueue(.main)

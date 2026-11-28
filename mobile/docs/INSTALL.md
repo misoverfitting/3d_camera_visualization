@@ -86,4 +86,4 @@ Each food identification is saved on the phone. To send them:
 - **In the app:** tap **Share food scans (N)**, then send the zip by AirDrop, Messages or email, or save it to Files.
 - **From the Files app:** they're under **On My iPhone → Tare Capture → FoodScans**.
 
-Unzip them anywhere. Each folder has the photo, the outlines the app drew, what it guessed, and (once the correction feature lands) what the person said it actually was.
+Unzip them anywhere. Each folder has the photo, the outlines the app drew, what it guessed and each item's size (`scan.json`), and any fixes the person made (`corrections.json`).

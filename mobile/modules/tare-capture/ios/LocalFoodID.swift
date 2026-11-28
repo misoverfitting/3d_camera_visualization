@@ -20,6 +20,10 @@ struct LocalFoodResult {
   var topK: [(String, Double)]
   /// Normalized points in the upright crop.
   var points: [SIMD2<Double>]
+  /// Indices into `LocalFoodScan.regions` that make up this item.
+  var regions: [Int] = []
+  /// Size on the plate (FoodID.swift fills it in).
+  var measurement: ItemMeasurement?
 }
 
 /// Everything one identification saw, kept for the field log (FoodScanLog.swift).
@@ -32,7 +36,10 @@ struct LocalFoodScan {
     var crop: CGImage
     /// The segmenter's class for the region, when the segmenter found it.
     var segmenterClass: String?
+    /// Region mask on the analysis grid (`LocalFoodScan.gridW` x `gridH`).
+    var mask: [Bool]
   }
+  var gridW = 0, gridH = 0
   /// Regions merged by label: what the app shows.
   var items: [LocalFoodResult] = []
   /// Every region the segmenter proposed, before merging, in segmenter order.
@@ -45,6 +52,15 @@ struct LocalFoodScan {
   var overlay: CGImage?
   /// "segmenter <version>" or "plate-items".
   var itemFinder = "plate-items"
+
+  /// Union of the item's region masks on the analysis grid.
+  func mask(of item: LocalFoodResult) -> [Bool] {
+    var out = [Bool](repeating: false, count: gridW * gridH)
+    for r in item.regions where regions.indices.contains(r) {
+      for (i, on) in regions[r].mask.enumerated() where on { out[i] = true }
+    }
+    return out
+  }
 }
 
 final class LocalFoodClassifier {
@@ -127,6 +143,7 @@ final class LocalFoodClassifier {
     let inside = PlateItems.rasterize(interior, widthPx: w, heightPx: h)
     let bare = zip(inside, PlateItems.rasterize(ring, widthPx: w, heightPx: h)).map { $0 && !$1 }
     var scan = LocalFoodScan()
+    scan.gridW = w; scan.gridH = h
     let found: [ItemRegion]
     if let segmenter = LocalFoodSegmenter.shared {
       found = PlateItems.regions(labels: try segmenter.labels(image, widthPx: w, heightPx: h), widthPx: w, heightPx: h, interior: inside)
@@ -143,9 +160,10 @@ final class LocalFoodClassifier {
       let top = try classify(crop)
       scan.regions.append(.init(box: region.box, areaFraction: Double(region.areaPx) / Double(insideCount),
                                 topK: top, points: region.points, crop: crop,
-                                segmenterClass: LocalFoodSegmenter.shared?.className(region.classIndex)))
+                                segmenterClass: LocalFoodSegmenter.shared?.className(region.classIndex), mask: region.mask))
       guard let best = top.first else { continue }
-      results.append(LocalFoodResult(label: best.0, category: categories[best.0] ?? "other", confidence: best.1, topK: top, points: region.points))
+      results.append(LocalFoodResult(label: best.0, category: categories[best.0] ?? "other", confidence: best.1, topK: top, points: region.points,
+                                     regions: [scan.regions.count - 1]))
     }
     scan.items = Self.mergeSameLabel(results)
 
@@ -167,6 +185,7 @@ final class LocalFoodClassifier {
     for result in results {
       if let i = merged.firstIndex(where: { $0.label == result.label }) {
         merged[i].points += result.points
+        merged[i].regions += result.regions
         merged[i].confidence = max(merged[i].confidence, result.confidence)
       } else {
         merged.append(result)

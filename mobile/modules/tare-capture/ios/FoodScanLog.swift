@@ -14,7 +14,8 @@ import ZIPFoundation
 //                  blue and everything outside the searched interior darkened
 //   plate-input.jpg  whole-plate classifier input
 //   region-<i>.jpg classifier input for region i
-//   scan.json      predictions, boxes, points, model version
+//   scan.json      predictions, boxes, points, item sizes, model version
+//   corrections.json  what the user said the food actually was, when they corrected it
 // Visible in the Files app (UIFileSharingEnabled) and shared as one zip from the app.
 
 enum FoodScanLog {
@@ -54,13 +55,25 @@ enum FoodScanLog {
          "top": ranked(region.topK), "points": region.points.map { [$0.x, $0.y] },
          "segmenterClass": region.segmenterClass as Any]
       }
-      json["items"] = scan.items.map { ["label": $0.label, "category": $0.category, "confidence": $0.confidence, "points": $0.points.count] }
+      json["items"] = scan.items.enumerated().map { i, item -> [String: Any] in
+        var row: [String: Any] = ["index": i, "label": item.label, "category": item.category, "confidence": item.confidence,
+                                  "points": item.points.count, "regions": item.regions, "top": ranked(item.topK)]
+        if let m = item.measurement { row.merge(m.json) { $1 } }
+        return row
+      }
       let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
       try data.write(to: folder.appendingPathComponent("scan.json"))
       return name
     } catch {
       return nil
     }
+  }
+
+  /// The user's corrections for a saved scan (FoodID.demoCorrect), replacing earlier ones.
+  static func saveCorrections(_ corrections: [[String: Any]], folder: String) {
+    guard let data = try? JSONSerialization.data(withJSONObject: ["corrections": corrections], options: [.prettyPrinted, .sortedKeys])
+    else { return }
+    try? data.write(to: root.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("corrections.json"))
   }
 
   /// All saved scans as one zip in the temporary directory.

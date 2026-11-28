@@ -102,3 +102,13 @@ public enum FoodPointLifter {
     return FoodPoint(positionWorld: hit, fromDepth: false)
   }
 }
+
+extension ImageCrop {
+  /// Maps a normalized point in this crop (as `FootprintMeasurer` passes it) to 2D
+  /// coordinates in meters on the plane `heightM` above `tablePlane`, by cutting the
+  /// pixel's camera ray with it. Nil when the ray misses the plane.
+  public func planeMapper(keyframe: Keyframe, tablePlane: Plane, heightM: Double) -> (SIMD2<Double>) -> SIMD2<Double>? {
+    let plane = tablePlane.offset(byM: heightM)
+    return { p in plane.intersection(keyframe.rayWorld(throughPx: sensorPixel(normalized: p))).map(tablePlane.coordinates2D) }
+  }
+}

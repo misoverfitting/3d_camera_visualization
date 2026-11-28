@@ -8,11 +8,12 @@ import { brand, Button, TareLogo } from './Brand';
 
 type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; food?: Food; probe?: { running: boolean; done: number; total: number } };
 type FoodSource = 'on-device' | 'claude';
-type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[] }; saved?: string; savedCount?: number; items: { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[] }[] };
+type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
+type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean };
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
 type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; onStatus: (event: { nativeEvent: Status }) => void };
 const CaptureView = requireNativeViewManager<CaptureProps>('TareCapture');
-const capture = requireNativeModule<{ shareRecording(path: string): Promise<void>; latestRecording(): Promise<string | null>; demoFinish(): Promise<void>; demoReset(): Promise<void>; demoNudge(deltaMm: number): Promise<void>; demoAdjustTable(deltaMm: number): Promise<void>; demoIdentify(source: FoodSource): Promise<Food>; demoProbe(): Promise<void>; shareFoodScans(): Promise<void> }>('TareCapture');
+const capture = requireNativeModule<{ shareRecording(path: string): Promise<void>; latestRecording(): Promise<string | null>; demoFinish(): Promise<void>; demoReset(): Promise<void>; demoNudge(deltaMm: number): Promise<void>; demoAdjustTable(deltaMm: number): Promise<void>; demoIdentify(source: FoodSource): Promise<Food>; demoProbe(): Promise<void>; shareFoodScans(): Promise<void>; demoCorrect(index: number | null, label: string | null): Promise<Food> }>('TareCapture');
 type Mode = 'demo' | 'rim' | 'scan';
 const MODES: [Mode, string][] = [['demo', 'Plate scan'], ['rim', 'Rim test'], ['scan', '3D capture']];
 
@@ -98,6 +99,28 @@ export default function App() {
   </SafeAreaView>;
 }
 
+// The user's fix for an item (index) or the dish (null); label null removes the item.
+const correct = (index: number | null, label: string | null) => {
+  capture.demoCorrect(index, label).catch(error => Alert.alert('Could not save', String(error)));
+};
+
+// "≈ 9 × 6 cm · 41 cm² · 3.2 cm high". Without LiDAR there is no height and tall items read large.
+const sizeText = (item: FoodItem) => {
+  const parts = [`≈ ${item.lengthCm!.toFixed(0)} × ${item.widthCm!.toFixed(0)} cm`, `${item.areaCm2!.toFixed(0)} cm²`];
+  if (item.heightCm != null) parts.push(`${item.heightCm.toFixed(1)} cm high`);
+  return parts.join(' · ');
+};
+
+// Alternative names, Other… (typed) and, for items, Not food.
+function Chips({ options, onPick, onRemove }: { options: string[]; onPick: (label: string) => void; onRemove?: () => void }) {
+  const other = () => Alert.prompt('What is it?', 'Name the food as you would on a menu.', text => { if (text?.trim()) onPick(text.trim().toLowerCase()); });
+  return <View style={styles.chips}>
+    {options.map(o => <Pressable key={o} accessibilityRole="button" onPress={() => onPick(o)} style={styles.chip}><Text style={styles.chipText}>{o}</Text></Pressable>)}
+    <Pressable accessibilityRole="button" onPress={other} style={styles.chip}><Text style={styles.chipText}>Other…</Text></Pressable>
+    {onRemove ? <Pressable accessibilityRole="button" onPress={onRemove} style={styles.chip}><Text style={styles.chipText}>Not food</Text></Pressable> : null}
+  </View>;
+}
+
 // Errors arrive in the status as food.error; the ring spots are probed instead.
 const identifyThenProbe = (source: FoodSource) => { capture.demoIdentify(source).catch(() => {}).then(() => capture.demoProbe()); };
 
@@ -136,12 +159,20 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
       : demo.stage === 'done' && lidar && rim ? <Text style={styles.copy}>LiDAR check unavailable for this plate.</Text> : null}
     </View> : null}
     {food?.phase === 'working' ? <Text style={styles.copy}>Identifying the food{food.source === 'claude' ? ' with Claude' : ' on the phone'}…</Text> : null}
-    {food?.phase === 'done' && food.dish ? <Text style={styles.copy}>Looks like {food.dish.label} ({Math.round(food.dish.confidence * 100)}%){food.dish.alternatives.length ? ` · or ${food.dish.alternatives.join(', ')}` : ''}</Text> : null}
+    {food?.phase === 'done' && food.dish ? <View>
+      <Text style={styles.copy}>{food.dish.corrected ? `Dish: ${food.dish.label} (your correction)` : `Looks like ${food.dish.label} (${Math.round(food.dish.confidence * 100)}%)`}</Text>
+      <Chips options={food.dish.alternatives} onPick={label => correct(null, label)} />
+    </View> : null}
     {details && food?.phase === 'done' && food.model ? <Text style={styles.small}>{food.model}{food.saved ? ` · saved scan ${food.saved}` : ''}</Text> : null}
     {food?.phase === 'failed' ? <Text style={styles.error}>{food.error}</Text> : null}
-    {food?.items.map((item, i) => <View key={i} style={styles.legend}>
-      <View style={[styles.swatch, { backgroundColor: item.color }]} />
-      <Text style={styles.copy}>{item.label} · {item.category} · {item.points} point{item.points === 1 ? '' : 's'}{item.confidence < 0.6 ? ` · unsure (${Math.round(item.confidence * 100)}%)` : ''}{item.alternatives?.length && item.confidence < 0.6 ? ` · or ${item.alternatives.join(', ')}` : ''}</Text>
+    {food?.phase === 'done' && food.items.length ? <Text style={styles.small}>Wrong? Tap the right name, or Other… to type it. Your fixes are saved with the scan.</Text> : null}
+    {food?.items.map((item, i) => <View key={`${i}-${item.label}`} style={styles.itemRow}>
+      <View style={[styles.legend, { borderBottomWidth: 0 }]}>
+        <View style={[styles.swatch, { backgroundColor: item.color }]} />
+        <Text style={styles.copy}>{item.label}{item.corrected ? ' (your correction)' : ` · ${item.category}${item.confidence < 0.6 ? ` · unsure (${Math.round(item.confidence * 100)}%)` : ''}`}</Text>
+      </View>
+      {item.areaCm2 != null ? <Text style={styles.small}>{sizeText(item)}</Text> : null}
+      {item.corrected ? null : <Chips options={item.alternatives ?? []} onPick={label => correct(i, label)} onRemove={() => correct(i, null)} />}
     </View>)}
     {ready && approved && food?.phase !== 'working' ? <Button title={food?.items.length ? 'Identify again' : 'Identify food'} onPress={() => identifyThenProbe(source)} /> : null}
     {food?.savedCount ? <Button title={`Share food scans (${food.savedCount})`} onPress={() => capture.shareFoodScans().catch(error => Alert.alert('Could not share', String(error)))} /> : null}
@@ -180,6 +211,10 @@ const styles = StyleSheet.create({
   error: { paddingVertical: 8, color: brand.danger, fontFamily: brand.sans, fontSize: 14, lineHeight: 20 },
   legend: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderColor: brand.line },
   swatch: { width: 7, height: 7 },
+  itemRow: { paddingBottom: 6, borderBottomWidth: 1, borderColor: brand.line },
+  chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4 },
+  chip: { minHeight: 32, paddingHorizontal: 10, justifyContent: 'center', borderWidth: 1, borderColor: brand.line, backgroundColor: brand.panel },
+  chipText: { fontFamily: brand.sans, fontSize: 13, color: brand.ink },
   headline: { paddingVertical: 8, fontSize: 18, lineHeight: 25, fontFamily: brand.sans, color: brand.ink },
   row: { flexDirection: 'row', flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', gap: 8 },
   coverageCard: { borderTopWidth: 1, borderBottomWidth: 1, borderColor: brand.line, paddingVertical: 12, marginVertical: 8 },

@@ -24,6 +24,12 @@ struct FoodItem {
   var points: [FoodPoint]
   /// Runner-up labels from the on-device classifier.
   var alternatives: [String] = []
+  /// Footprint on the plate and (LiDAR) height.
+  var measurement: ItemMeasurement?
+  /// Index in the saved scan's items, for corrections.
+  var scanIndex: Int?
+  /// The model's label when the user changed it.
+  var predicted: String?
 }
 
 struct FoodState {
@@ -39,6 +45,10 @@ struct FoodState {
   /// Folder of this scan in the field log, and how many scans are saved.
   var saved: String?
   var savedCount = 0
+  /// User corrections to this scan, oldest first (also saved as corrections.json).
+  var corrections: [[String: Any]] = []
+  /// The user's name for the dish, when they corrected it.
+  var dishCorrected: String?
 
   static let palette: [(UIColor, String)] = [
     "#E4572E", "#17BEBB", "#FFC914", "#76B041", "#B07CFF", "#FF6F91", "#2E86AB", "#F18F01",
@@ -53,14 +63,18 @@ struct FoodState {
     if let error { out["error"] = error }
     if let model { out["model"] = model }
     if let best = dish.first {
-      out["dish"] = ["label": best.0, "confidence": best.1, "alternatives": dish.dropFirst().map(\.0)] as [String: Any]
+      out["dish"] = ["label": dishCorrected ?? best.0, "confidence": dishCorrected == nil ? best.1 : 1,
+                     "alternatives": dish.map(\.0).filter { $0 != (dishCorrected ?? best.0) }.prefix(2).map { $0 },
+                     "corrected": dishCorrected != nil] as [String: Any]
     }
     if let saved { out["saved"] = saved }
     out["savedCount"] = savedCount
     out["items"] = items.map { item -> [String: Any] in
-      ["label": item.label, "category": item.category, "confidence": item.confidence,
+      var row: [String: Any] = ["label": item.label, "category": item.category, "confidence": item.confidence,
        "color": Self.palette[item.colorIndex % Self.palette.count].1, "points": item.points.count,
-       "alternatives": item.alternatives]
+       "alternatives": item.alternatives, "corrected": item.predicted != nil]
+      if let m = item.measurement { row.merge(m.json) { $1 } }
+      return row
     }
     return out
   }
@@ -153,7 +167,12 @@ extension TareCaptureView {
           return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
         }
         do {
-          let scan = try classifier.identify(image, interior: interior, ring: ring, context: context)
+          var scan = try classifier.identify(image, interior: interior, ring: ring, context: context)
+          for i in scan.items.indices {
+            scan.items[i].measurement = ItemMeasurer.measure(
+              grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
+              tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
+          }
           let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
             "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg,
             "rimDiameterMm": rim.radiusM * 2000, "surfaceHeightMm": surfaceHeightM * 1000])
@@ -161,7 +180,8 @@ extension TareCaptureView {
             let points = result.points.compactMap { lift($0, crop) }
             guard !points.isEmpty else { return nil }
             return FoodItem(label: result.label, category: result.category, confidence: result.confidence, colorIndex: index,
-                            points: points, alternatives: result.topK.dropFirst().map(\.0))
+                            points: points, alternatives: result.topK.dropFirst().map(\.0),
+                            measurement: result.measurement, scanIndex: index)
           }
           finish(.success(items), dish: scan.dish, saved: saved)
         } catch {
@@ -200,6 +220,37 @@ extension TareCaptureView {
         finish(.success(lifted))
       }.resume()
     }
+  }
+
+  /// The user renames an item (`label` nil: not food, so it is removed) or the dish
+  /// (`index` nil). Logged next to the saved scan so field scans become labeled data.
+  func demoCorrect(index: Int?, label: String?) throws -> [String: Any] {
+    guard demo.food.phase == .done else { throw RimTapException("Identify the food first.") }
+    var entry: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date())]
+    if let index {
+      guard demo.food.items.indices.contains(index) else { throw RimTapException("No such item.") }
+      let item = demo.food.items[index]
+      entry["target"] = "item"; entry["scanIndex"] = item.scanIndex as Any
+      entry["predicted"] = item.predicted ?? item.label; entry["from"] = item.label; entry["to"] = label ?? NSNull()
+      if let label {
+        demo.food.items[index].predicted = item.predicted ?? item.label
+        demo.food.items[index].label = label
+        demo.food.items[index].category = LocalFoodClassifier.shared?.categories[label] ?? "other"
+        demo.food.items[index].confidence = 1
+      } else {
+        demo.food.items.remove(at: index)
+      }
+    } else {
+      guard let label, !demo.food.dish.isEmpty else { throw RimTapException("No dish to correct.") }
+      entry["target"] = "dish"; entry["predicted"] = demo.food.dish[0].0
+      entry["from"] = demo.food.dishCorrected ?? demo.food.dish[0].0; entry["to"] = label
+      demo.food.dishCorrected = label
+    }
+    demo.food.corrections.append(entry)
+    if let saved = demo.food.saved { FoodScanLog.saveCorrections(demo.food.corrections, folder: saved) }
+    drawDemo()
+    emit(label.map { "Saved: \($0)." } ?? "Removed that item.")
+    return demo.food.status
   }
 
   /// Crops the sensor-orientation JPEG, rotates it upright and scales it down.
@@ -248,5 +299,16 @@ extension TareCaptureView {
       label.constraints = [billboard]
       demo.node.addChildNode(label)
     }
+  }
+}
+
+extension ItemMeasurement {
+  /// Centimeters for the app and the field log.
+  var json: [String: Any] {
+    var out: [String: Any] = ["areaCm2": footprint.areaM2 * 1e4, "lengthCm": footprint.lengthM * 100,
+                              "widthCm": footprint.widthM * 100, "footprintHeightCorrected": footprint.heightCorrected]
+    if let heightM { out["heightCm"] = heightM * 100 }
+    if let heightUncertaintyM { out["heightUncertaintyCm"] = heightUncertaintyM * 100 }
+    return out
   }
 }
