@@ -224,11 +224,11 @@ final class LocalFoodClassifier {
     let x0 = max(0, region.box.x * W - 0.125 * bw), x1 = min(W, region.box.z * W + 0.125 * bw)
     let y0 = max(0, region.box.y * H - 0.125 * bh), y1 = min(H, region.box.w * H + 0.125 * bh)
     guard x1 - x0 >= 8, y1 - y0 >= 8 else { return nil }
-    // Mask as a gray image (Core Image's origin is bottom-left, so flip rows).
+    // Mask as a gray image. CIImage(bitmapData:) takes rows top first, like the mask, so
+    // no flip: flipping here mirrored the mask vertically inside the crop (field scans of
+    // 2026-11-28), so the classifier saw dimmed food and bright bare plate.
     var gray = [UInt8](repeating: 0, count: region.widthPx * region.heightPx)
-    for y in 0..<region.heightPx { for x in 0..<region.widthPx where region.mask[y * region.widthPx + x] {
-      gray[(region.heightPx - 1 - y) * region.widthPx + x] = 255
-    } }
+    for i in 0..<(region.widthPx * region.heightPx) where region.mask[i] { gray[i] = 255 }
     let maskImage = CIImage(bitmapData: Data(gray), bytesPerRow: region.widthPx,
                             size: CGSize(width: region.widthPx, height: region.heightPx), format: .L8, colorSpace: nil)
       .transformed(by: CGAffineTransform(scaleX: W / CGFloat(region.widthPx), y: H / CGFloat(region.heightPx)))
@@ -247,7 +247,7 @@ final class LocalFoodClassifier {
                        widthPx w: Int, heightPx h: Int, context: CIContext) -> CGImage? {
     var rgba = [UInt8](repeating: 0, count: w * h * 4)
     func paint(_ i: Int, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) {
-      let o = ((h - 1 - i / w) * w + i % w) * 4  // Flip rows for Core Image.
+      let o = i * 4  // Rows top first, like the masks (see itemCrop).
       rgba[o] = UInt8(r * a * 255); rgba[o + 1] = UInt8(g * a * 255); rgba[o + 2] = UInt8(b * a * 255); rgba[o + 3] = UInt8(a * 255)
     }
     for i in 0..<(w * h) {
