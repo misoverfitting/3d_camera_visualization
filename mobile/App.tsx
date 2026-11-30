@@ -9,7 +9,7 @@ import { brand, Button, TareLogo } from './Brand';
 type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; food?: Food; probe?: { running: boolean; done: number; total: number } };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
-type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean };
+type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number };
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
 type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; onStatus: (event: { nativeEvent: Status }) => void };
 const CaptureView = requireNativeViewManager<CaptureProps>('TareCapture');
@@ -104,10 +104,13 @@ const correct = (index: number | null, label: string | null) => {
   capture.demoCorrect(index, label).catch(error => Alert.alert('Could not save', String(error)));
 };
 
-// "≈ 9 × 6 cm · 41 cm² · 3.2 cm high". Without LiDAR there is no height and tall items read large.
+// "≈ 9 × 6 cm · 41 cm² · 3.2 cm high · ≈ 240 g". Grams only for whole pieces of protein
+// (WholePieceDensity); volume needs LiDAR. Without LiDAR there is no height and tall items read large.
 const sizeText = (item: FoodItem) => {
   const parts = [`≈ ${item.lengthCm!.toFixed(0)} × ${item.widthCm!.toFixed(0)} cm`, `${item.areaCm2!.toFixed(0)} cm²`];
   if (item.heightCm != null) parts.push(`${item.heightCm.toFixed(1)} cm high`);
+  if (item.grams != null) parts.push(`≈ ${Math.round(item.grams / 5) * 5} g`);
+  else if (item.volumeCm3 != null) parts.push(`${Math.round(item.volumeCm3)} mL`);
   return parts.join(' · ');
 };
 

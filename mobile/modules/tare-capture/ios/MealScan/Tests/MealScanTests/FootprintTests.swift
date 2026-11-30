@@ -69,13 +69,61 @@ final class FootprintTests: XCTestCase {
     XCTAssertTrue(lidar.footprint.heightCorrected)
     // A block's outline is its top, so the halfway plane still reads about 8% large; a pile reads closer.
     XCTAssertEqual(lidar.footprint.lengthM, 0.08, accuracy: 0.08 * 0.10)
+    // The block holds 8 x 8 x 3.4 cm = 217.6 cm³ above the plate floor.
+    XCTAssertEqual(try XCTUnwrap(lidar.volumeM3) * 1e6, 217.6, accuracy: 217.6 * 0.15)
+    XCTAssertEqual(try XCTUnwrap(lidar.meanHeightM), 0.034, accuracy: 0.005)
 
     var flat = keyframe
     flat.depth = nil
     let plain = try XCTUnwrap(ItemMeasurer.measure(grid: bits, gridW: 160, gridH: 160, crop: crop, keyframe: flat,
                                                    tablePlane: Synthetic.table, rim: rim, surfaceHeightM: 0.006))
     XCTAssertNil(plain.heightM)
+    XCTAssertNil(plain.volumeM3)
     XCTAssertFalse(plain.footprint.heightCorrected)
     XCTAssertGreaterThan(plain.footprint.lengthM, lidar.footprint.lengthM)
+  }
+
+  func testSteakShapedPieceVolume() throws {
+    // A rounded "steak": 14 x 9 cm ellipse, 2.5 cm thick with edges tapering over 1 cm.
+    let rim = RimEstimate(centerWorld: Synthetic.dishCenter + SIMD3(0, 0.02, 0), radiusM: 0.13, heightM: 0.02,
+                          radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0, method: .orbitEdges,
+                          viewCount: 12, confidence: 1)
+    func thickness(_ p: SIMD2<Double>) -> Double? {
+      let r = sqrt(pow(p.x / 0.07, 2) + pow(p.y / 0.045, 2))
+      guard r <= 1 else { return nil }
+      let edge = (1 - r) * 0.045  // Roughly the distance to the edge along the short axis.
+      return 0.006 + 0.025 * min(1, edge / 0.01)
+    }
+    let scene = Synthetic.plate(radiusM: 0.13, rimHeightM: 0.02, extra: thickness)
+    let keyframe = Synthetic.keyframe(id: 4, offset: SIMD3(0.05, 0, 0.06), depth: scene)
+    let crop = ImageCrop(x0Px: 360, y0Px: 120, widthPx: 1200, heightPx: 1200, rotatedClockwise: false)
+    // Outline as the segmenter would see it: where the top surface projects (the piece's own silhouette).
+    let center = Synthetic.table.coordinates2D(Synthetic.dishCenter)
+    let toTable = crop.planeMapper(keyframe: keyframe, tablePlane: Synthetic.table, heightM: 0.006)
+    let bits = (0..<(160 * 160)).map { i -> Bool in
+      let p = SIMD2((Double(i % 160) + 0.5) / 160, (Double(i / 160) + 0.5) / 160)
+      guard let q = toTable(p) else { return false }
+      return thickness(q - center) != nil
+    }
+    // Exact volume above the 6 mm floor by numeric integration.
+    var exact = 0.0
+    for x in stride(from: -0.07, to: 0.07, by: 0.0005) { for y in stride(from: -0.045, to: 0.045, by: 0.0005) {
+      if let t = thickness(SIMD2(x, y)) { exact += (t - 0.006) * 0.0005 * 0.0005 }
+    } }
+    let m = try XCTUnwrap(ItemMeasurer.measure(grid: bits, gridW: 160, gridH: 160, crop: crop, keyframe: keyframe,
+                                               tablePlane: Synthetic.table, rim: rim, surfaceHeightM: 0.006))
+    let volume = try XCTUnwrap(m.volumeM3)
+    XCTAssertEqual(volume, exact, accuracy: exact * 0.15)
+    XCTAssertEqual(try XCTUnwrap(WholePieceDensity.grams(label: "steak", volumeM3: volume)), exact * 1e6 * 1.05, accuracy: exact * 1e6 * 0.2)
+  }
+
+  func testDensityOnlyForWholePieces() {
+    XCTAssertEqual(WholePieceDensity.density(for: "steak"), 1.05)
+    XCTAssertEqual(WholePieceDensity.density(for: "Sea bass"), 1.05)
+    XCTAssertEqual(WholePieceDensity.density(for: "chicken breast"), 1.05)
+    XCTAssertNil(WholePieceDensity.density(for: "ground meat"))
+    XCTAssertNil(WholePieceDensity.density(for: "rice"))
+    XCTAssertNil(WholePieceDensity.density(for: "chicken salad"))
+    XCTAssertNil(WholePieceDensity.grams(label: "steak", volumeM3: nil))
   }
 }

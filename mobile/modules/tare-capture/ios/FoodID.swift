@@ -73,7 +73,10 @@ struct FoodState {
       var row: [String: Any] = ["label": item.label, "category": item.category, "confidence": item.confidence,
        "color": Self.palette[item.colorIndex % Self.palette.count].1, "points": item.points.count,
        "alternatives": item.alternatives, "corrected": item.predicted != nil]
-      if let m = item.measurement { row.merge(m.json) { $1 } }
+      if let m = item.measurement {
+        row.merge(m.json) { $1 }
+        if let grams = WholePieceDensity.grams(label: item.label, volumeM3: m.volumeM3) { row["grams"] = grams }
+      }
       return row
     }
     return out
@@ -176,6 +179,10 @@ extension TareCaptureView {
           let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
             "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg,
             "rimDiameterMm": rim.radiusM * 2000, "surfaceHeightMm": surfaceHeightM * 1000])
+          if let saved {
+            FoodScanLog.saveGeometry(folder: saved, keyframe: photo.keyframe, crop: crop, table: table, rim: rim,
+                                     surfaceHeightM: surfaceHeightM, scan: scan)
+          }
           let items = scan.items.enumerated().compactMap { index, result -> FoodItem? in
             let points = result.points.compactMap { lift($0, crop) }
             guard !points.isEmpty else { return nil }
@@ -309,6 +316,8 @@ extension ItemMeasurement {
                               "widthCm": footprint.widthM * 100, "footprintHeightCorrected": footprint.heightCorrected]
     if let heightM { out["heightCm"] = heightM * 100 }
     if let heightUncertaintyM { out["heightUncertaintyCm"] = heightUncertaintyM * 100 }
+    if let volumeM3 { out["volumeCm3"] = volumeM3 * 1e6 }
+    if let meanHeightM { out["meanHeightCm"] = meanHeightM * 100 }
     return out
   }
 }

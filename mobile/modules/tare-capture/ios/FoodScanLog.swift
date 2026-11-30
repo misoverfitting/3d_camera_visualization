@@ -1,6 +1,7 @@
 import CoreGraphics
 import Foundation
 import ImageIO
+import simd
 import UIKit
 import UniformTypeIdentifiers
 import ZIPFoundation
@@ -15,6 +16,7 @@ import ZIPFoundation
 //   plate-input.jpg  whole-plate classifier input
 //   region-<i>.jpg classifier input for region i
 //   scan.json      predictions, boxes, points, item sizes, model version
+//   geometry.json, depth.f32, region-<i>-mask.png  geometry to redo measurements offline
 //   corrections.json  what the user said the food actually was, when they corrected it
 // Visible in the Files app (UIFileSharingEnabled) and shared as one zip from the app.
 
@@ -58,7 +60,10 @@ enum FoodScanLog {
       json["items"] = scan.items.enumerated().map { i, item -> [String: Any] in
         var row: [String: Any] = ["index": i, "label": item.label, "category": item.category, "confidence": item.confidence,
                                   "points": item.points.count, "regions": item.regions, "top": ranked(item.topK)]
-        if let m = item.measurement { row.merge(m.json) { $1 } }
+        if let m = item.measurement {
+          row.merge(m.json) { $1 }
+          if let grams = WholePieceDensity.grams(label: item.label, volumeM3: m.volumeM3) { row["grams"] = grams }
+        }
         return row
       }
       let data = try JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys])
@@ -66,6 +71,49 @@ enum FoodScanLog {
       return name
     } catch {
       return nil
+    }
+  }
+
+  /// Everything needed to redo the measurements offline (ml/ tools, kitchen-scale tests):
+  /// camera and depth geometry, the crop, table plane, rim and region masks.
+  ///   geometry.json   intrinsics, poses (column-major 4x4), crop, plane, rim, surface height
+  ///   depth.f32       LiDAR depth in meters, little-endian float32, row-major (when present)
+  ///   depth-confidence.u8  ARKit confidence 0-2 per depth pixel (when present)
+  ///   region-<i>-mask.png  region i's mask on the analysis grid
+  static func saveGeometry(folder name: String, keyframe: Keyframe, crop: ImageCrop, table: Plane, rim: RimEstimate,
+                           surfaceHeightM: Double, scan: LocalFoodScan) {
+    let folder = root.appendingPathComponent(name, isDirectory: true)
+    func matrix(_ m: simd_double4x4) -> [Double] { (0..<4).flatMap { c in (0..<4).map { r in m[c][r] } } }
+    func intrinsics(_ k: CameraIntrinsics) -> [String: Any] {
+      ["fx": k.fxPx, "fy": k.fyPx, "cx": k.cxPx, "cy": k.cyPx, "width": k.widthPx, "height": k.heightPx]
+    }
+    var json: [String: Any] = [
+      "photo": ["intrinsics": intrinsics(keyframe.intrinsics), "worldFromCamera": matrix(keyframe.worldFromCamera)],
+      "crop": ["x0": crop.x0Px, "y0": crop.y0Px, "width": crop.widthPx, "height": crop.heightPx, "rotatedClockwise": crop.rotatedClockwise],
+      "table": ["point": [table.pointWorld.x, table.pointWorld.y, table.pointWorld.z],
+                "normal": [table.normalWorld.x, table.normalWorld.y, table.normalWorld.z]],
+      "rim": ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z], "radiusM": rim.radiusM, "heightM": rim.heightM],
+      "surfaceHeightM": surfaceHeightM, "grid": ["width": scan.gridW, "height": scan.gridH],
+    ]
+    if let depth = keyframe.depth {
+      json["depth"] = ["width": depth.widthPx, "height": depth.heightPx, "intrinsics": intrinsics(depth.intrinsics),
+                       "worldFromCamera": matrix(depth.worldFromCamera)]
+      try? depth.depthM.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: folder.appendingPathComponent("depth.f32"))
+      if let confidence = depth.confidence { try? Data(confidence).write(to: folder.appendingPathComponent("depth-confidence.u8")) }
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
+      try? data.write(to: folder.appendingPathComponent("geometry.json"))
+    }
+    for (i, region) in scan.regions.enumerated() {
+      let bytes = region.mask.map { $0 ? UInt8(255) : 0 }
+      guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+            let image = CGImage(width: scan.gridW, height: scan.gridH, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: scan.gridW,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
+                                decode: nil, shouldInterpolate: false, intent: .defaultIntent),
+            let destination = CGImageDestinationCreateWithURL(folder.appendingPathComponent("region-\(i)-mask.png") as CFURL,
+                                                              UTType.png.identifier as CFString, 1, nil) else { continue }
+      CGImageDestinationAddImage(destination, image, nil)
+      CGImageDestinationFinalize(destination)
     }
   }
 
