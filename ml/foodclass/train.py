@@ -39,6 +39,7 @@ from torch.utils.data import DataLoader, Dataset
 from torchvision import transforms as T
 
 from .crops import app_crop, plate_dim
+from .lowlight import RestaurantLight
 
 SIZE = 224
 MEAN, STD = (0.485, 0.456, 0.406), (0.229, 0.224, 0.225)
@@ -124,7 +125,7 @@ class Images(Dataset):
     (image, label index within its head, task)."""
 
     def __init__(self, root: Path, rows: list[dict], dish_index: dict[str, int], item_index: dict[str, int],
-                 train: bool, size: int = SIZE, plate_dim_p: float = 0.4):
+                 train: bool, size: int = SIZE, plate_dim_p: float = 0.4, restaurant_light_p: float = 0.0):
         self.root, self.rows, self.train = root, rows, train
         self.dish_index, self.item_index, self.plate_dim_p = dish_index, item_index, plate_dim_p
         tail = [T.ToTensor(), T.Normalize(MEAN, STD)]
@@ -133,6 +134,7 @@ class Images(Dataset):
                 T.RandomResizedCrop(size, scale=(0.5, 1.0), ratio=(0.6, 1.66)),
                 T.RandomHorizontalFlip(), T.RandomVerticalFlip(0.3),
                 T.RandomApply([T.RandomRotation(180)], p=0.3),  # Overhead plates have no "up".
+                *([RestaurantLight(restaurant_light_p)] if restaurant_light_p > 0 else []),  # foodclass.lowlight
                 T.ColorJitter(0.35, 0.3, 0.25, 0.04),
                 T.RandomApply([T.GaussianBlur(5, (0.1, 1.6))], p=0.25),
                 *tail, T.RandomErasing(0.1),
@@ -201,7 +203,7 @@ def label_sets(rows: list[dict], regions: list[dict]) -> tuple[list[str], list[s
 
 def train(root: Path, epochs: int = 30, batch: int = 128, lr: float = 1e-3, workers: int = 8, limit: int | None = None,
           size: int = SIZE, arch: str = "mobilenet_v3_large", fresh_crops: bool = True, out: str = "checkpoint.pt",
-          item_weight: float = 1.0) -> Path:
+          item_weight: float = 1.0, restaurant_light: float = 0.0) -> Path:
     rows = read_manifest(root)
     regions = read_regions(root) if fresh_crops else []
     dishes, items = label_sets(rows, regions)
@@ -221,7 +223,8 @@ def train(root: Path, epochs: int = 30, batch: int = 128, lr: float = 1e-3, work
         torch.backends.cudnn.benchmark = True
     loader_args = dict(num_workers=workers, persistent_workers=workers > 0, pin_memory=dev.type == "cuda",
                        prefetch_factor=4 if workers else None)
-    train_loader = DataLoader(Images(root, train_rows, dish_index, item_index, True, size), batch_size=batch,
+    train_loader = DataLoader(Images(root, train_rows, dish_index, item_index, True, size, restaurant_light_p=restaurant_light),
+                              batch_size=batch,
                               shuffle=True, drop_last=True, **loader_args)
     val_loader = DataLoader(Images(root, val_rows, dish_index, item_index, False, size), batch_size=batch * 2,
                             shuffle=False, **loader_args)
@@ -274,5 +277,5 @@ def train(root: Path, epochs: int = 30, batch: int = 128, lr: float = 1e-3, work
                     "config": config, "epoch": epoch, "history": history}, checkpoint)
     (root / f"{Path(out).stem}-metrics.json").write_text(json.dumps(
         {"config": {k: v for k, v in config.items() if k not in ("dishes", "items")}, "dishes": len(dishes), "items": len(items),
-         "train": len(train_rows), "val": len(val_rows), "history": history}, indent=1))
+         "restaurantLight": restaurant_light, "train": len(train_rows), "val": len(val_rows), "history": history}, indent=1))
     return checkpoint

@@ -35,6 +35,8 @@ def main() -> None:
     t.add_argument("--limit", type=int)
     t.add_argument("--no-fresh-crops", action="store_true", help="use FoodSeg103's fixed crops instead of regions.csv")
     t.add_argument("--out", default="checkpoint.pt")
+    t.add_argument("--restaurant-light", type=float, default=0.0,
+                   help="probability of the dim, warm, noisy, blurred augmentation (foodclass.lowlight)")
     n = sub.add_parser("nutrition5k")
     n.add_argument("--root", type=Path, default=ML / "data" / "nutrition5k")
     n.add_argument("--cli", type=Path, default=ML / "plateitems-cli")
@@ -50,7 +52,7 @@ def main() -> None:
     elif args.command == "train":
         from .train import train
         train(args.work, args.epochs, args.batch, args.lr, args.workers, args.limit, args.size, args.arch,
-              not args.no_fresh_crops, args.out)
+              not args.no_fresh_crops, args.out, restaurant_light=args.restaurant_light)
     elif args.command == "nutrition5k":
         from .nutrition5k import pseudo_label
         pseudo_label(args.root, args.work, args.cli)
