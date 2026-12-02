@@ -74,13 +74,14 @@ public struct FoodPoint: Sendable {
 /// Lifts labeled image points onto the plate in 3D.
 public enum FoodPointLifter {
   /// Depth at the pixel when the keyframe has it and the hit lies on the dish; otherwise
-  /// the pixel's ray cut by the plane `surfaceHeightM` above the table. Nil if off the dish.
+  /// the pixel's ray cut by the plane `surfaceHeightM` above the table. Nil if off the dish:
+  /// farther than `reach` rim radii from its center (more than 1 for food over the edge).
   public static func lift(_ pixel: SIMD2<Double>, keyframe: Keyframe, rim: RimEstimate, tablePlane: Plane,
-                          surfaceHeightM: Double) -> FoodPoint? {
+                          surfaceHeightM: Double, reach: Double = 1.02) -> FoodPoint? {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     func onDish(_ p: SIMD3<Double>) -> Bool {
       let h = frame.height(p)
-      return simd_distance(frame.coordinates(p), center) <= rim.radiusM * 1.02 && h > -0.01 && h < rim.heightM + 0.15
+      return simd_distance(frame.coordinates(p), center) <= rim.radiusM * reach && h > -0.01 && h < rim.heightM + 0.15
     }
     if let depth = keyframe.depth {
       let sx = Double(depth.widthPx) / Double(keyframe.intrinsics.widthPx)

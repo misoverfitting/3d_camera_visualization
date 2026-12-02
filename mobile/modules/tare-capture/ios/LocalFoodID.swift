@@ -128,9 +128,11 @@ final class LocalFoodClassifier {
     Array(try classifyAll(image).item.prefix(3))
   }
 
-  /// `interior` and `ring` are rim outlines in the image's normalized coordinates: food
-  /// is searched inside `interior`; between `ring` and `interior` is taken as bare plate.
-  func identify(_ image: CGImage, interior: [SIMD2<Double>], ring: [SIMD2<Double>], context: CIContext) throws -> LocalFoodScan {
+  /// `interior`, `ring` and `reach` are rim outlines in the image's normalized coordinates:
+  /// food is searched inside `interior`, and followed out to `reach` where it continues past
+  /// it (PlateItems.regions); between `ring` and `interior` is taken as bare plate.
+  func identify(_ image: CGImage, interior: [SIMD2<Double>], ring: [SIMD2<Double>], reach: [SIMD2<Double>],
+                context: CIContext) throws -> LocalFoodScan {
     let analysisSide = 256.0
     let scale = min(1, analysisSide / Double(max(image.width, image.height)))
     let w = max(16, Int((Double(image.width) * scale).rounded())), h = max(16, Int((Double(image.height) * scale).rounded()))
@@ -142,11 +144,13 @@ final class LocalFoodClassifier {
     drawn.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
     let inside = PlateItems.rasterize(interior, widthPx: w, heightPx: h)
     let bare = zip(inside, PlateItems.rasterize(ring, widthPx: w, heightPx: h)).map { $0 && !$1 }
+    let searched = zip(inside, PlateItems.rasterize(reach, widthPx: w, heightPx: h)).map { $0 || $1 }
     var scan = LocalFoodScan()
     scan.gridW = w; scan.gridH = h
     let found: [ItemRegion]
     if let segmenter = LocalFoodSegmenter.shared {
-      found = PlateItems.regions(labels: try segmenter.labels(image, widthPx: w, heightPx: h), widthPx: w, heightPx: h, interior: inside)
+      found = PlateItems.regions(labels: try segmenter.labels(image, widthPx: w, heightPx: h), widthPx: w, heightPx: h,
+                                 interior: inside, reach: searched)
       scan.itemFinder = "segmenter \(segmenter.version)"
     } else {
       found = PlateItems.segment(RGBImage(widthPx: w, heightPx: h, rgba: rgba), interior: inside, ring: bare)
@@ -167,14 +171,16 @@ final class LocalFoodClassifier {
     }
     scan.items = Self.mergeSameLabel(results)
 
-    // Whole plate: the interior with the rest dimmed, as one "item".
-    if let plate = Self.region(of: inside, widthPx: w, heightPx: h), let input = itemCrop(full, region: plate, context: context) {
+    // Whole plate: the interior plus any food followed past it, the rest dimmed, as one "item".
+    var plateMask = inside
+    for region in found { for (i, on) in region.mask.enumerated() where on { plateMask[i] = true } }
+    if let plate = Self.region(of: plateMask, widthPx: w, heightPx: h), let input = itemCrop(full, region: plate, context: context) {
       let all = try classifyAll(input)
       scan.plateInput = input
       scan.wholePlate = Array(all.item.prefix(3))
       scan.dish = Array(all.dish.filter { twoHead || dishes.contains($0.0) }.prefix(3))
     }
-    scan.overlay = overlay(full, regions: found, inside: inside, bare: bare, widthPx: w, heightPx: h, context: context)
+    scan.overlay = overlay(full, regions: found, searched: searched, bare: bare, widthPx: w, heightPx: h, context: context)
     return scan
   }
 
@@ -242,8 +248,8 @@ final class LocalFoodClassifier {
   }
 
   /// The plate photo with each region tinted in palette order (region i = palette i), the
-  /// bare-plate sample ring tinted blue and everything outside the interior darkened.
-  private func overlay(_ full: CIImage, regions: [ItemRegion], inside: [Bool], bare: [Bool],
+  /// bare-plate sample ring tinted blue and everything outside the searched area darkened.
+  private func overlay(_ full: CIImage, regions: [ItemRegion], searched: [Bool], bare: [Bool],
                        widthPx w: Int, heightPx h: Int, context: CIContext) -> CGImage? {
     var rgba = [UInt8](repeating: 0, count: w * h * 4)
     func paint(_ i: Int, _ r: CGFloat, _ g: CGFloat, _ b: CGFloat, _ a: CGFloat) {
@@ -251,7 +257,7 @@ final class LocalFoodClassifier {
       rgba[o] = UInt8(r * a * 255); rgba[o + 1] = UInt8(g * a * 255); rgba[o + 2] = UInt8(b * a * 255); rgba[o + 3] = UInt8(a * 255)
     }
     for i in 0..<(w * h) {
-      if bare[i] { paint(i, 0.2, 0.4, 1, 0.3) } else if !inside[i] { paint(i, 0, 0, 0, 0.55) }
+      if bare[i] { paint(i, 0.2, 0.4, 1, 0.3) } else if !searched[i] { paint(i, 0, 0, 0, 0.55) }
     }
     for (index, region) in regions.enumerated() {
       var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0

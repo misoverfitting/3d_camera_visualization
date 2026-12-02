@@ -139,13 +139,25 @@ public enum PlateItems {
   /// food inside `interior`, split into connected pieces of one class. Specks of a class
   /// too small to be an item (a few misread pixels inside a rice pile) first take the
   /// class most common around them, so they join the item they sit in.
-  public static func regions(labels: [Int], widthPx w: Int, heightPx h: Int, interior: [Bool], config: Config = .init()) -> [ItemRegion] {
+  ///
+  /// With `reach`, food is also kept outside `interior` (but inside `reach`) when it is
+  /// connected to food inside: a pierogi hanging over the rim, fries at the far end of an
+  /// oval plate, food past a rim circle that was fitted a little off (field scans
+  /// 2026-12-01). Food on a neighbor's plate or the table is not connected, so it stays out.
+  public static func regions(labels: [Int], widthPx w: Int, heightPx h: Int, interior: [Bool], reach: [Bool]? = nil,
+                             config: Config = .init()) -> [ItemRegion] {
     let n = w * h
-    precondition(labels.count == n && interior.count == n)
+    precondition(labels.count == n && interior.count == n && (reach?.count ?? n) == n)
     let interiorArea = interior.reduce(0) { $0 + ($1 ? 1 : 0) }
     guard interiorArea >= 100 else { return [] }
     let minArea = max(12, Int(config.minItemFraction * Double(interiorArea)))
     var label = (0..<n).map { interior[$0] ? labels[$0] : 0 }
+    if let reach {
+      let food = (0..<n).map { labels[$0] > 0 && (reach[$0] || interior[$0]) }
+      for component in components(food, w, h) where component.contains(where: { interior[$0] }) {
+        for i in component { label[i] = labels[i] }
+      }
+    }
 
     func pieces(_ label: [Int]) -> [(Int, [Int])] {
       var out: [(Int, [Int])] = []

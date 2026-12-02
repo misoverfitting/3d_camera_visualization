@@ -106,6 +106,11 @@ extension TareCaptureView {
 
   /// `onDevice`: PlateItems + the bundled Core ML classifier (LocalFoodID.swift), no
   /// network. Otherwise the backend's Claude endpoint.
+  /// How far past the rim, as a fraction of its radius, food that continues from the plate
+  /// is followed (PlateItems.regions `reach`). 1.45 covered every overhang and oval-plate end
+  /// in the 2026-12-01 field scans, replayed offline; the crop around the rim is 5% wider.
+  static let foodReach = 1.45
+
   func demoIdentify(onDevice: Bool, _ completion: @escaping (Result<[String: Any], Error>) -> Void) {
     guard demo.stage == .done, let rim = demo.fit?.rim, let table = demo.table else {
       return completion(.failure(RimTapException("Finish the plate scan first.")))
@@ -154,23 +159,25 @@ extension TareCaptureView {
 
     func lift(_ point: SIMD2<Double>, _ crop: ImageCrop) -> FoodPoint? {
       FoodPointLifter.lift(crop.sensorPixel(normalized: point), keyframe: photo.keyframe,
-                           rim: rim, tablePlane: table, surfaceHeightM: surfaceHeightM)
+                           rim: rim, tablePlane: table, surfaceHeightM: surfaceHeightM, reach: Self.foodReach)
     }
 
     demo.queue.async {
-      guard let crop = ImageCrop.around(rim, tablePlane: table, in: photo.keyframe, margin: 1.15, rotatedClockwise: true),
+      guard let crop = ImageCrop.around(rim, tablePlane: table, in: photo.keyframe, margin: Self.foodReach + 0.05, rotatedClockwise: true),
             let upright = Self.uprightCrop(photo.jpeg, crop: crop, maxSidePx: 1092) else {
         return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
       }
       if let classifier {
-        // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside 90%.
+        // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside
+        // 90% and followed out to `foodReach` where it continues past that.
         guard let interior = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.9, atHeightM: surfaceHeightM),
               let ring = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.78, atHeightM: surfaceHeightM),
+              let reach = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: Self.foodReach, atHeightM: surfaceHeightM),
               let image = context.createCGImage(upright, from: upright.extent) else {
           return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
         }
         do {
-          var scan = try classifier.identify(image, interior: interior, ring: ring, context: context)
+          var scan = try classifier.identify(image, interior: interior, ring: ring, reach: reach, context: context)
           for i in scan.items.indices {
             scan.items[i].measurement = ItemMeasurer.measure(
               grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
