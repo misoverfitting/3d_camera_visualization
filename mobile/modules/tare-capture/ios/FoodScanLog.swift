@@ -62,7 +62,7 @@ enum FoodScanLog {
                                   "points": item.points.count, "regions": item.regions, "top": ranked(item.topK)]
         if let m = item.measurement {
           row.merge(m.json) { $1 }
-          if let grams = WholePieceDensity.grams(label: item.label, volumeM3: m.volumeM3) { row["grams"] = grams }
+          if let grams = WholePieceDensity.grams(label: item.label, confidence: item.confidence, volumeM3: m.volumeM3) { row["grams"] = grams }
         }
         return row
       }

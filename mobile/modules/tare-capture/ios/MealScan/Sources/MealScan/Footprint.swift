@@ -188,8 +188,13 @@ public enum WholePieceDensity {
     return gramsPerCm3
   }
 
-  public static func grams(label: String, volumeM3: Double?) -> Double? {
-    guard let volumeM3, let d = density(for: label) else { return nil }
+  /// Below this classifier confidence the label is a guess, and a wrong protein guess turns a
+  /// pierogi or a sandwich into hundreds of grams of "meat" (field scans 2026-12-01: "chicken"
+  /// at 36% and 22%). A user correction sets confidence to 1, so grams follow the corrected label.
+  public static let minConfidence = 0.5
+
+  public static func grams(label: String, confidence: Double, volumeM3: Double?) -> Double? {
+    guard confidence >= minConfidence, let volumeM3, let d = density(for: label) else { return nil }
     return volumeM3 * 1e6 * d
   }
 }

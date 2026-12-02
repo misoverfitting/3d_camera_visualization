@@ -114,7 +114,7 @@ final class FootprintTests: XCTestCase {
                                                tablePlane: Synthetic.table, rim: rim, surfaceHeightM: 0.006))
     let volume = try XCTUnwrap(m.volumeM3)
     XCTAssertEqual(volume, exact, accuracy: exact * 0.15)
-    XCTAssertEqual(try XCTUnwrap(WholePieceDensity.grams(label: "steak", volumeM3: volume)), exact * 1e6 * 1.05, accuracy: exact * 1e6 * 0.2)
+    XCTAssertEqual(try XCTUnwrap(WholePieceDensity.grams(label: "steak", confidence: 0.9, volumeM3: volume)), exact * 1e6 * 1.05, accuracy: exact * 1e6 * 0.2)
   }
 
   func testDensityOnlyForWholePieces() {
@@ -124,6 +124,16 @@ final class FootprintTests: XCTestCase {
     XCTAssertNil(WholePieceDensity.density(for: "ground meat"))
     XCTAssertNil(WholePieceDensity.density(for: "rice"))
     XCTAssertNil(WholePieceDensity.density(for: "chicken salad"))
-    XCTAssertNil(WholePieceDensity.grams(label: "steak", volumeM3: nil))
+    XCTAssertNil(WholePieceDensity.grams(label: "steak", confidence: 0.9, volumeM3: nil))
+  }
+
+  func testNoGramsForUncertainLabels() {
+    // Field scan 2026-12-01: pierogi read as "chicken" at 36% became 364 g of meat.
+    XCTAssertNil(WholePieceDensity.grams(label: "chicken", confidence: 0.36, volumeM3: 347e-6))
+    XCTAssertNil(WholePieceDensity.grams(label: "chicken", confidence: 0.22, volumeM3: 338e-6))
+    // A user correction sets confidence to 1, so grams follow the corrected label both ways.
+    XCTAssertEqual(try XCTUnwrap(WholePieceDensity.grams(label: "sea bass", confidence: 1, volumeM3: 100e-6)), 105, accuracy: 1e-9)
+    XCTAssertNil(WholePieceDensity.grams(label: "potato", confidence: 1, volumeM3: 347e-6))
+    XCTAssertNotNil(WholePieceDensity.grams(label: "steak", confidence: WholePieceDensity.minConfidence, volumeM3: 100e-6))
   }
 }

@@ -75,7 +75,7 @@ struct FoodState {
        "alternatives": item.alternatives, "corrected": item.predicted != nil]
       if let m = item.measurement {
         row.merge(m.json) { $1 }
-        if let grams = WholePieceDensity.grams(label: item.label, volumeM3: m.volumeM3) { row["grams"] = grams }
+        if let grams = WholePieceDensity.grams(label: item.label, confidence: item.confidence, volumeM3: m.volumeM3) { row["grams"] = grams }
       }
       return row
     }
