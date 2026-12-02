@@ -54,7 +54,7 @@ enum FoodScanLog {
       json["regions"] = scan.regions.enumerated().map { i, region -> [String: Any] in
         ["index": i, "color": FoodState.palette[i % FoodState.palette.count].1,
          "box": [region.box.x, region.box.y, region.box.z, region.box.w], "areaFraction": region.areaFraction,
-         "top": ranked(region.topK), "points": region.points.map { [$0.x, $0.y] },
+         "top": ranked(region.topK), "classifierTop": ranked(region.classifierTopK), "points": region.points.map { [$0.x, $0.y] },
          "segmenterClass": region.segmenterClass as Any]
       }
       json["items"] = scan.items.enumerated().map { i, item -> [String: Any] in

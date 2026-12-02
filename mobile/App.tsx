@@ -6,7 +6,7 @@ import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { brand, Button, TareLogo } from './Brand';
 
-type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; food?: Food; probe?: { running: boolean; done: number; total: number } };
+type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number } };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
 type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number };
@@ -161,6 +161,9 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     {demo.lidar && rim ? <Text style={styles.copy}>LiDAR check: Ø {demo.lidar.diameterMm.toFixed(0)} mm ({(rim.diameterMm - demo.lidar.diameterMm >= 0 ? '+' : '')}{(rim.diameterMm - demo.lidar.diameterMm).toFixed(0)} mm) · {demo.lidar.heightMm.toFixed(0)} mm high</Text>
       : demo.stage === 'done' && lidar && rim ? <Text style={styles.copy}>LiDAR check unavailable for this plate.</Text> : null}
     </View> : null}
+    {demo.photo && (demo.photo.dim || demo.photo.blurry) && food?.phase !== 'working' ? <Text style={styles.small}>
+      {demo.photo.dim && demo.photo.blurry ? 'The food photo is dim and blurry' : demo.photo.dim ? 'The food photo is dim' : 'The food photo is blurry'}, so food names will be less reliable. More light, or holding still over the plate for a moment, helps.
+    </Text> : null}
     {food?.phase === 'working' ? <Text style={styles.copy}>Identifying the food{food.source === 'claude' ? ' with Claude' : ' on the phone'}…</Text> : null}
     {food?.phase === 'done' && food.dish ? <View>
       <Text style={styles.copy}>{food.dish.corrected ? `Dish: ${food.dish.label} (your correction)` : `Looks like ${food.dish.label} (${Math.round(food.dish.confidence * 100)}%)`}</Text>

@@ -32,6 +32,8 @@ struct LocalFoodScan {
     var box: SIMD4<Double>
     var areaFraction: Double
     var topK: [(String, Double)]
+    /// The classifier's own best 3, before fusing with the dish and segmenter (ItemFusion).
+    var classifierTopK: [(String, Double)] = []
     var points: [SIMD2<Double>]
     var crop: CGImage
     /// The segmenter's class for the region, when the segmenter found it.
@@ -52,6 +54,8 @@ struct LocalFoodScan {
   var overlay: CGImage?
   /// "segmenter <version>" or "plate-items".
   var itemFinder = "plate-items"
+  /// The segmenter gave class probabilities, so item names used them (ItemFusion).
+  var fusedWithSegmenter = false
 
   /// Union of the item's region masks on the analysis grid.
   func mask(of item: LocalFoodResult) -> [Bool] {
@@ -84,6 +88,10 @@ final class LocalFoodClassifier {
   let dishLabels: [String]
   let itemLabels: [String]
   var twoHead: Bool { !itemLabels.isEmpty }
+  /// Two-head only, when dish_items.json is in the app.
+  let fusion: ItemFusion?
+  /// Fusion weights tuned on FoodSeg103 val (python -m foodclass.fusion tune).
+  static let fusionAlpha = 1.0, fusionBeta = 0.3
 
   private init() throws {
     let bundle = Bundle.main.url(forResource: "TareCaptureAssets", withExtension: "bundle").flatMap(Bundle.init(url:)) ?? .main
@@ -103,6 +111,49 @@ final class LocalFoodClassifier {
     dishLabels = twoHead ? labels?["dishes"] as? [String] ?? [] : []
     itemLabels = twoHead ? labels?["items"] as? [String] ?? [] : []
     dishes = Set(labels?["dishes"] as? [String] ?? [])
+    let table = bundle.url(forResource: "dish_items", withExtension: "json")
+      .flatMap { try? Data(contentsOf: $0) }
+      .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+      .map { $0.compactMapValues { $0 as? [String] } }
+    let dishNames = dishLabels, itemNames = itemLabels
+    fusion = twoHead ? table.map { ItemFusion(dishLabels: dishNames, itemLabels: itemNames, dishItems: $0,
+                                              alpha: Self.fusionAlpha, beta: Self.fusionBeta) } : nil
+  }
+
+  /// Two-head only: dish and item probabilities in label order.
+  func probabilities(_ image: CGImage) throws -> (dish: [Double], item: [Double])? {
+    guard twoHead else { return nil }
+    let request = VNCoreMLRequest(model: model)
+    request.imageCropAndScaleOption = .scaleFill
+    try VNImageRequestHandler(cgImage: image).perform([request])
+    let outputs = (request.results as? [VNCoreMLFeatureValueObservation]) ?? []
+    func vector(_ name: String, _ count: Int) -> [Double]? {
+      guard let array = outputs.first(where: { $0.featureName == name })?.featureValue.multiArrayValue, array.count >= count else { return nil }
+      return (0..<count).map { array[$0].doubleValue }
+    }
+    guard let dish = vector("dish", dishLabels.count), let item = vector("item", itemLabels.count) else { return nil }
+    return (dish, item)
+  }
+
+  /// Segmenter class index (1...) -> item label index, by name.
+  private lazy var segmenterToItem: [Int: Int] = {
+    guard let classes = LocalFoodSegmenter.shared?.classes else { return [:] }
+    let index = Dictionary(itemLabels.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+    var out: [Int: Int] = [:]
+    for (c, name) in classes.enumerated() where c > 0 { if let i = index[name] { out[c] = i } }
+    return out
+  }()
+
+  /// Segmenter probabilities over a region (index 0 = class 1) as item-label probabilities.
+  private func itemProbabilities(segmenter probs: [Double]) -> [Double] {
+    var out = [Double](repeating: 0, count: itemLabels.count)
+    for (j, p) in probs.enumerated() { if let i = segmenterToItem[j + 1] { out[i] += p } }
+    let total = out.reduce(0, +)
+    return total > 0 ? out.map { $0 / total } : out
+  }
+
+  private static func top(_ p: [Double], _ labels: [String], _ k: Int = 3) -> [(String, Double)] {
+    Array(p.enumerated().sorted { $0.1 > $1.1 }.prefix(k).map { (labels[$0.0], $0.1) })
   }
 
   /// Two-head: both outputs, each best first. v1: the single softmax as both.
@@ -148,9 +199,12 @@ final class LocalFoodClassifier {
     var scan = LocalFoodScan()
     scan.gridW = w; scan.gridH = h
     let found: [ItemRegion]
+    var segProbs: LocalFoodSegmenter.ClassProbs?
     if let segmenter = LocalFoodSegmenter.shared {
-      found = PlateItems.regions(labels: try segmenter.labels(image, widthPx: w, heightPx: h), widthPx: w, heightPx: h,
-                                 interior: inside, reach: searched)
+      let out = try segmenter.run(image, widthPx: w, heightPx: h)
+      segProbs = out.probs
+      scan.fusedWithSegmenter = out.probs != nil
+      found = PlateItems.regions(labels: out.labels, widthPx: w, heightPx: h, interior: inside, reach: searched)
       scan.itemFinder = "segmenter \(segmenter.version)"
     } else {
       found = PlateItems.segment(RGBImage(widthPx: w, heightPx: h, rgba: rgba), interior: inside, ring: bare)
@@ -158,28 +212,39 @@ final class LocalFoodClassifier {
 
     let full = CIImage(cgImage: image)
     let insideCount = max(1, inside.filter { $0 }.count)
+
+    // Whole plate first: its dish guess steers the item names (ItemFusion).
+    // The interior plus any food followed past it, the rest dimmed, as one "item".
+    var plateMask = inside
+    for region in found { for (i, on) in region.mask.enumerated() where on { plateMask[i] = true } }
+    var dishPrior: [Double]?
+    if let plate = Self.region(of: plateMask, widthPx: w, heightPx: h), let input = itemCrop(full, region: plate, context: context) {
+      let all = try classifyAll(input)
+      scan.plateInput = input
+      scan.wholePlate = Array(all.item.prefix(3))
+      scan.dish = Array(all.dish.filter { twoHead || dishes.contains($0.0) }.prefix(3))
+      if let fusion, let p = try probabilities(input) { dishPrior = fusion.prior(dish: p.dish, itemCount: itemLabels.count) }
+    }
+
     var results: [LocalFoodResult] = []
     for region in found {
       guard let crop = itemCrop(full, region: region, context: context) else { continue }
-      let top = try classify(crop)
+      var top: [(String, Double)], own: [(String, Double)]
+      if let fusion, let p = try probabilities(crop) {
+        own = Self.top(p.item, itemLabels)
+        let seg = segProbs.map { itemProbabilities(segmenter: $0.mean(over: region.mask, widthPx: w, heightPx: h)) }
+        top = Self.top(fusion.fuse(item: p.item, seg: seg, prior: dishPrior), itemLabels)
+      } else {
+        own = try classify(crop); top = own
+      }
       scan.regions.append(.init(box: region.box, areaFraction: Double(region.areaPx) / Double(insideCount),
-                                topK: top, points: region.points, crop: crop,
+                                topK: top, classifierTopK: own, points: region.points, crop: crop,
                                 segmenterClass: LocalFoodSegmenter.shared?.className(region.classIndex), mask: region.mask))
       guard let best = top.first else { continue }
       results.append(LocalFoodResult(label: best.0, category: categories[best.0] ?? "other", confidence: best.1, topK: top, points: region.points,
                                      regions: [scan.regions.count - 1]))
     }
     scan.items = Self.mergeSameLabel(results)
-
-    // Whole plate: the interior plus any food followed past it, the rest dimmed, as one "item".
-    var plateMask = inside
-    for region in found { for (i, on) in region.mask.enumerated() where on { plateMask[i] = true } }
-    if let plate = Self.region(of: plateMask, widthPx: w, heightPx: h), let input = itemCrop(full, region: plate, context: context) {
-      let all = try classifyAll(input)
-      scan.plateInput = input
-      scan.wholePlate = Array(all.item.prefix(3))
-      scan.dish = Array(all.dish.filter { twoHead || dishes.contains($0.0) }.prefix(3))
-    }
     scan.overlay = overlay(full, regions: found, searched: searched, bare: bare, widthPx: w, heightPx: h, context: context)
     return scan
   }

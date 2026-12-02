@@ -14,6 +14,21 @@ struct FoodPhoto {
   var keyframe: Keyframe  // Full-resolution intrinsics, with depth when the session has it.
   var jpeg: Data
   var tiltDeg: Double
+  var quality = FrameQuality.Measure(sharpness: 0, meanLuma: 0)
+  /// ARKit's ambient light estimate (lumens, about 1000 in a well-lit room) and exposure.
+  var ambientLumens: Double?
+  var exposureS: Double?
+  var score: Double { FrameQuality.score(sharpness: quality.sharpness, tiltDeg: tiltDeg) }
+  var blurry: Bool { quality.sharpness < FrameQuality.blurrySharpness }
+  var dim: Bool { quality.meanLuma < FrameQuality.dimLuma || (ambientLumens ?? .infinity) < FrameQuality.dimAmbientLumens }
+
+  var json: [String: Any] {
+    var out: [String: Any] = ["tiltDeg": tiltDeg, "sharpness": quality.sharpness, "meanLuma": quality.meanLuma,
+                              "blurry": blurry, "dim": dim]
+    if let ambientLumens { out["ambientLumens"] = ambientLumens }
+    if let exposureS { out["exposureMs"] = exposureS * 1000 }
+    return out
+  }
 }
 
 struct FoodItem {
@@ -84,24 +99,44 @@ struct FoodState {
 }
 
 extension TareCaptureView {
-  /// Keeps the most overhead accepted frame (tilt under 45°) as the food photo.
+  /// Keeps the best accepted frame (tilt under 45°) as the food photo: sharp and overhead
+  /// (FrameQuality.score), not just the most overhead, which in dim light was often smeared.
   func considerFoodPhoto(_ frame: ARFrame, pose: simd_double4x4) {
     let forward = -SIMD3(pose.columns.2.x, pose.columns.2.y, pose.columns.2.z)
     let tilt = acos(min(1, max(-1, simd_dot(simd_normalize(forward), SIMD3(0, -1, 0))))) * 180 / .pi
-    guard tilt < min(45, (demo.photo?.tiltDeg).map { $0 - 2 } ?? 45) else { return }
-    let keyframe = Keyframe(frame: frame, id: -1, includeDepth: true)
-    let buffer = frame.capturedImage, generation = demo.generation, context = demo.ciContext
-    demo.photo = FoodPhoto(keyframe: keyframe, jpeg: Data(), tiltDeg: tilt)  // Claim the slot; JPEG follows.
+    guard tilt < 45 else { return }
+    let buffer = frame.capturedImage
+    guard let quality = Self.frameQuality(buffer) else { return }
+    // 5% better to switch, so near-equal frames don't churn keyframe copies and JPEG encodes.
+    let score = FrameQuality.score(sharpness: quality.sharpness, tiltDeg: tilt)
+    guard demo.photo == nil || score > demo.photo!.score * 1.05 else { return }
+    var candidate = FoodPhoto(keyframe: Keyframe(frame: frame, id: -1, includeDepth: true), jpeg: Data(), tiltDeg: tilt,
+                              quality: quality, ambientLumens: frame.lightEstimate.map { Double($0.ambientIntensity) })
+    if #available(iOS 15.0, *) { candidate.exposureS = frame.camera.exposureDuration }
+    let generation = demo.generation, context = demo.ciContext
+    demo.photo = candidate  // Claim the slot; JPEG follows.
     demo.queue.async { [weak self] in
       guard let color = CGColorSpace(name: CGColorSpace.sRGB),
             let jpeg = context.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: color,
               options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9])
       else { return }
       DispatchQueue.main.async {
-        guard let self, generation == self.demo.generation, self.demo.photo?.tiltDeg == tilt else { return }
+        guard let self, generation == self.demo.generation, self.demo.photo?.tiltDeg == tilt,
+              self.demo.photo?.quality == quality else { return }
         self.demo.photo?.jpeg = jpeg
       }
     }
+  }
+
+  /// Sharpness and brightness of the luma plane (ARKit frames are biplanar YCbCr).
+  static func frameQuality(_ buffer: CVPixelBuffer) -> FrameQuality.Measure? {
+    guard CVPixelBufferGetPlaneCount(buffer) >= 1 else { return nil }
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+    return FrameQuality.measure(luma: base.assumingMemoryBound(to: UInt8.self),
+                                widthPx: CVPixelBufferGetWidthOfPlane(buffer, 0), heightPx: CVPixelBufferGetHeightOfPlane(buffer, 0),
+                                bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
   }
 
   /// `onDevice`: PlateItems + the bundled Core ML classifier (LocalFoodID.swift), no
@@ -184,7 +219,8 @@ extension TareCaptureView {
               tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
           }
           let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
-            "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg,
+            "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg, "photo": photo.json,
+            "fusion": classifier.fusion.map { ["alpha": $0.alpha, "beta": $0.beta, "segmenterProbs": scan.fusedWithSegmenter] as Any } ?? NSNull(),
             "rimDiameterMm": rim.radiusM * 2000, "surfaceHeightMm": surfaceHeightM * 1000])
           if let saved {
             FoodScanLog.saveGeometry(folder: saved, keyframe: photo.keyframe, crop: crop, table: table, rim: rim,

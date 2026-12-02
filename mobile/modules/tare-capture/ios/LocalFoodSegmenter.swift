@@ -38,8 +38,43 @@ final class LocalFoodSegmenter {
     classes = user["classes"].flatMap { try? JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String] } ?? []
   }
 
+  /// Food-class probabilities on a coarse grid (the model's "probs" output, newer exports
+  /// only), averaged over item masks to help name them (ItemFusion).
+  struct ClassProbs {
+    let array: MLMultiArray
+    let classes: Int, height: Int, width: Int
+
+    /// Mean probability of each food class (index 0 = class 1) over `mask` on a w x h grid.
+    func mean(over mask: [Bool], widthPx w: Int, heightPx h: Int) -> [Double] {
+      var sum = [Double](repeating: 0, count: classes), n = 0.0
+      let strides = array.strides.map(\.intValue)
+      let cs = strides[strides.count - 3], rs = strides[strides.count - 2], xs = strides[strides.count - 1]
+      for y in 0..<h { for x in 0..<w where mask[y * w + x] {
+        let gy = min(height - 1, y * height / h), gx = min(width - 1, x * width / w)
+        let base = gy * rs + gx * xs
+        for c in 0..<classes { sum[c] += Self.read(array, base + c * cs) }
+        n += 1
+      } }
+      return n > 0 ? sum.map { $0 / n } : sum
+    }
+
+    static func read(_ array: MLMultiArray, _ i: Int) -> Double {
+      switch array.dataType {
+      case .float16: return Double(array.dataPointer.assumingMemoryBound(to: Float16.self)[i])
+      case .float32: return Double(array.dataPointer.assumingMemoryBound(to: Float32.self)[i])
+      case .double: return array.dataPointer.assumingMemoryBound(to: Double.self)[i]
+      default: return array[i].doubleValue
+      }
+    }
+  }
+
   /// Per-pixel labels on a w x h grid over `image` (0 = not food, else the food class).
   func labels(_ image: CGImage, widthPx w: Int, heightPx h: Int) throws -> [Int] {
+    try run(image, widthPx: w, heightPx: h).labels
+  }
+
+  /// Labels as above, plus the class probabilities when the model has them.
+  func run(_ image: CGImage, widthPx w: Int, heightPx h: Int) throws -> (labels: [Int], probs: ClassProbs?) {
     let request = VNCoreMLRequest(model: model)
     request.imageCropAndScaleOption = .scaleFill  // Training and eval squash the image too.
     try VNImageRequestHandler(cgImage: image).perform([request])
@@ -56,7 +91,12 @@ final class LocalFoodSegmenter {
         if foodGrid.value(u, v) > Double(threshold) { out[y * w + x] = Int(classGrid.value(u, v)) }
       }
     }
-    return out
+    let probs = outputs.first(where: { $0.featureName == "probs" })?.featureValue.multiArrayValue.flatMap { array -> ClassProbs? in
+      let shape = array.shape.map(\.intValue)
+      guard shape.count >= 3 else { return nil }
+      return ClassProbs(array: array, classes: shape[shape.count - 3], height: shape[shape.count - 2], width: shape[shape.count - 1])
+    }
+    return (out, probs)
   }
 
   func className(_ index: Int?) -> String? {

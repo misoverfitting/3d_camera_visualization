@@ -82,6 +82,7 @@ final class PlateDemo {
     if let lidar { out["lidar"] = ["diameterMm": 2000 * lidar.radiusM, "heightMm": 1000 * lidar.heightM] }
     out["food"] = food.status
     out["hasPhoto"] = photo?.jpeg.isEmpty == false
+    if let photo, !photo.jpeg.isEmpty { out["photo"] = photo.json }
     out["probe"] = probe.status
     return out
   }
