@@ -83,3 +83,30 @@ What the numbers say:
   - The volume and pods are deleted.
 
 **What it says:** the extra epochs bought only +0.3 points end to end, and +1.2 on noisy masks. The classifier has plateaued on this data. The bottleneck is now the segmenter, which finds 67% of items, and the gap between dataset photos and real plates. More epochs or a bigger backbone on the same data won't move it much.
+
+# GPU training run 3 (RunPod, 2026-12-02): restaurant-light augmentation
+
+- **What:** EfficientNetV2-S two-head classifier, 30 epochs, with `--restaurant-light 0.5`. The augmentation (`foodclass/lowlight.py`) simulates a dim, warm, noisy, motion-blurred phone photo.
+- **Hardware:** one A100 SXM 80GB pod with 16 vCPUs, in US-MO-1, at $2.19/h. Training took 76 min, about 1.4 h in total.
+- **Cost:** about $3, plus cents for the CPU fetch pod. The volume and pods are deleted.
+- **Results:** in `ml/data/gpu-run-3/` (gitignored).
+
+| | Run 2 (shipped) | Run 3 (restaurant light) |
+| --- | --- | --- |
+| Food-101 dish top-1 (dataset crops) | 88.6 | 87.8 |
+| FoodSeg103 item top-1 (dataset crops) | 72.0 | 72.5 |
+| End to end, FoodSeg103 val | 51.9% | 51.6% |
+| ... named when found | 77.0% | 76.7% |
+| ... with item fusion (alpha 1, beta 0.3) | 78.1% | 78.3% |
+| End to end, val photos dimmed with `--dim` | 41.5% | 44.2% |
+| ... named when found, dimmed | 69.0% | 73.5% |
+| Field scans: items right with fusion (19 labeled) | 8 | 8 |
+| Field scans: dish right (7 labeled) | 3 | 2 (lost the club sandwich, which became "hamburger") |
+
+**Decision: not shipped.**
+- It helps a lot on dimmed photos.
+- But that test uses the same simulated degradation it was trained on, so the gain is likely overstated.
+- On real scans it ties on items and is one dish worse.
+- On clean photos it is level, except for a slightly weaker dish head.
+
+Re-run `python -m foodclass.field_eval --cls data/gpu-run-3/foodclass-effv2.pt` as more labeled scans come in. Ship it (`python -m foodclass --work data/gpu-run-3 export --checkpoint foodclass-effv2.pt`) if it pulls ahead on real plates.

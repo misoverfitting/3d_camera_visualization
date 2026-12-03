@@ -34,6 +34,7 @@ from foodseg.train import load as load_segmenter
 
 from .crops import box_of, crop, perturb
 from .labels import normalize
+from .lowlight import restaurant_light
 from .train import MEAN, STD, TwoHead, build_model, device
 
 
@@ -75,7 +76,8 @@ class Classifier:
 
 
 @torch.no_grad()
-def run(seg_path: Path, classifiers: dict[str, Path], data: Path, limit: int | None, dump: Path | None = None) -> dict:
+def run(seg_path: Path, classifiers: dict[str, Path], data: Path, limit: int | None, dump: Path | None = None,
+        dim: bool = False) -> dict:
     dev = device()
     seg, config, _ = load_segmenter(seg_path)
     seg = seg.to(dev).eval()
@@ -102,6 +104,8 @@ def run(seg_path: Path, classifiers: dict[str, Path], data: Path, limit: int | N
         if scale < 1:
             small = (round(photo.width * scale), round(photo.height * scale))
             photo, mask = photo.resize(small, Image.Resampling.BILINEAR), mask.resize(small, Image.Resampling.NEAREST)
+        if dim:  # Same restaurant-light draw per photo for every model (foodclass.lowlight).
+            photo = restaurant_light(photo, random.Random(totals["items"] * 7919 + photo.width))
         truth = np.asarray(mask)
         h, w = truth.shape
         x = to_tensor(photo.resize((size, size), Image.Resampling.BILINEAR))[None].to(dev)
@@ -163,9 +167,10 @@ def main() -> None:
     parser.add_argument("--data", type=Path, default=ml / "data" / "FoodSeg103")
     parser.add_argument("--limit", type=int)
     parser.add_argument("--dump", type=Path, help="save per-item probabilities for foodclass.fusion")
+    parser.add_argument("--dim", action="store_true", help="degrade every val photo with foodclass.lowlight first")
     args = parser.parse_args()
     classifiers = {k: Path(v) for k, v in (c.split("=", 1) for c in args.cls)}
-    print(json.dumps(run(args.seg, classifiers, args.data, args.limit, args.dump), indent=1))
+    print(json.dumps(run(args.seg, classifiers, args.data, args.limit, args.dump, args.dim), indent=1))
 
 
 if __name__ == "__main__":
