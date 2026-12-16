@@ -17,6 +17,7 @@ import ZIPFoundation
 //   region-<i>.jpg classifier input for region i
 //   scan.json      predictions, boxes, points, item sizes, model version
 //   geometry.json, depth.f32, region-<i>-mask.png  geometry to redo measurements offline
+//   orbit/         every orbit keyframe: color, pose, LiDAR depth (FoodScanLog.saveOrbit)
 //   corrections.json  what the user said the food actually was, when they corrected it
 // Visible in the Files app (UIFileSharingEnabled) and shared as one zip from the app.
 
@@ -114,6 +115,60 @@ enum FoodScanLog {
                                                               UTType.png.identifier as CFString, 1, nil) else { continue }
       CGImageDestinationAddImage(destination, image, nil)
       CGImageDestinationFinalize(destination)
+    }
+  }
+
+  /// The whole orbit, so depth methods (LiDAR fusion, camera-only dense matching in
+  /// ml/mvs) can be replayed and scored against each other on the same capture:
+  ///   orbit/orbit.json        per frame: intrinsics (full resolution), worldFromCamera
+  ///                           (column-major 4x4), timestamp, sharpness, file names; plus
+  ///                           the table plane, the camera-only rim and the LiDAR rim
+  ///   orbit/frame-<i>.jpg     color image in sensor orientation
+  ///   orbit/depth-<i>.f32     LiDAR depth in meters, little-endian float32, row-major
+  ///   orbit/confidence-<i>.u8 ARKit confidence 0-2 per depth pixel
+  static func saveOrbit(folder name: String, frames: [OrbitFrame], table: Plane, rim: RimEstimate,
+                        lidarRim: RimReference?, surfaceHeightM: Double) {
+    let folder = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("orbit", isDirectory: true)
+    guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return }
+    func matrix(_ m: simd_double4x4) -> [Double] { (0..<4).flatMap { c in (0..<4).map { r in m[c][r] } } }
+    func intrinsics(_ k: CameraIntrinsics) -> [String: Any] {
+      ["fx": k.fxPx, "fy": k.fyPx, "cx": k.cxPx, "cy": k.cyPx, "width": k.widthPx, "height": k.heightPx]
+    }
+    var rows: [[String: Any]] = []
+    for (i, frame) in frames.enumerated() {
+      let k = frame.keyframe
+      var row: [String: Any] = ["index": i, "timestampS": k.timestampS, "intrinsics": intrinsics(k.intrinsics),
+                                "worldFromCamera": matrix(k.worldFromCamera), "tracking": k.tracking.rawValue]
+      if let sharpness = k.sharpness { row["sharpness"] = sharpness }
+      if let jpeg = frame.jpeg, (try? jpeg.write(to: folder.appendingPathComponent("frame-\(i).jpg"))) != nil {
+        row["image"] = "frame-\(i).jpg"
+      }
+      if let depth = k.depth {
+        try? depth.depthM.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: folder.appendingPathComponent("depth-\(i).f32"))
+        row["depth"] = ["file": "depth-\(i).f32", "width": depth.widthPx, "height": depth.heightPx,
+                        "intrinsics": intrinsics(depth.intrinsics)] as [String: Any]
+        if let confidence = depth.confidence {
+          try? Data(confidence).write(to: folder.appendingPathComponent("confidence-\(i).u8"))
+          row["confidence"] = "confidence-\(i).u8"
+        }
+      }
+      rows.append(row)
+    }
+    var json: [String: Any] = [
+      "frames": rows,
+      "table": ["point": [table.pointWorld.x, table.pointWorld.y, table.pointWorld.z],
+                "normal": [table.normalWorld.x, table.normalWorld.y, table.normalWorld.z]],
+      "rim": ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z], "radiusM": rim.radiusM, "heightM": rim.heightM],
+      "surfaceHeightM": surfaceHeightM,
+    ]
+    // Camera-only rim against the LiDAR rim on the same capture (tare_impl.md §4 validation).
+    if let lidarRim {
+      json["lidarRim"] = ["radiusM": lidarRim.radiusM, "heightM": lidarRim.heightM,
+                          "diameterErrorMm": 2000 * (rim.radiusM - lidarRim.radiusM),
+                          "heightErrorMm": 1000 * (rim.heightM - lidarRim.heightM)]
+    }
+    if let data = try? JSONSerialization.data(withJSONObject: json, options: [.prettyPrinted, .sortedKeys]) {
+      try? data.write(to: folder.appendingPathComponent("orbit.json"))
     }
   }
 

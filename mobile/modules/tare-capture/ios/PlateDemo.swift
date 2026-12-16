@@ -1,5 +1,6 @@
 import ARKit
 import CoreImage
+import ImageIO
 import SceneKit
 import simd
 
@@ -7,6 +8,19 @@ import simd
 // Keyframes are picked by `OrbitSelector`, the rim comes from `EdgeRimFitter` (image
 // edges only, never depth) and spots from `ProbeRing`. LiDAR depth, when present, only
 // places spots on the surface and cross-checks the rim.
+
+/// One orbit keyframe as recorded: full-resolution intrinsics and pose, LiDAR depth when the
+/// phone has it, and the color image (sensor orientation) as JPEG.
+struct OrbitFrame {
+  var keyframe: Keyframe
+  var jpeg: Data?
+
+  static func jpeg(_ buffer: CVPixelBuffer, context: CIContext) -> Data? {
+    guard let color = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+    return context.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: color,
+      options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.85])
+  }
+}
 
 /// Main-thread demo state; `queue` builds images and runs fits.
 final class PlateDemo {
@@ -41,6 +55,9 @@ final class PlateDemo {
   var heightOffsetM = 0.0
   /// Most overhead color photo of the orbit, sent for food identification (FoodID.swift).
   var photo: FoodPhoto?
+  /// Full-resolution color and (LiDAR) depth for each entry of `views`, same order, saved with
+  /// each food scan (FoodScanLog.saveOrbit) so depth methods can be replayed and scored offline.
+  var orbit: [OrbitFrame] = []
   var food = FoodState()
   /// The prototype probe pen visiting each point (ProbeSim.swift).
   let probe = ProbeSim()
@@ -55,7 +72,7 @@ final class PlateDemo {
   func reset() {
     stage = .idle; table = nil; tableMarkerWorld = nil; tableOffsetM = 0; taps = []; selector = nil; views = []; lastPose = nil; hint = nil
     fit = nil; fitError = nil; spots = []; lidar = nil; fittedViews = 0; finalPending = false; generation += 1
-    photo = nil; food = FoodState(); probe.stop()
+    photo = nil; orbit = []; food = FoodState(); probe.stop()
     building = 0; finishRequested = false; imageBuildFailures = 0; rejectionCounts = [:]
     lastConsidered = 0; fitting = false
     node.childNodes.forEach { $0.removeFromParentNode() }
@@ -210,14 +227,18 @@ extension TareCaptureView {
       return
     }
     demo.hint = nil
-    // Depth on every other keyframe: enough for spot heights and the LiDAR check.
-    if keyframe.id % 2 == 0, let depth = frame.smoothedSceneDepth ?? frame.sceneDepth {
-      keyframe.depth = DepthFrame(depth, imageIntrinsics: CameraIntrinsics(frame.camera), worldFromCamera: keyframe.worldFromCamera)
+    // The recording keeps depth on every keyframe; the live fit uses every other one,
+    // which is enough for spot heights and the LiDAR check.
+    var recorded = keyframe
+    if let depth = frame.smoothedSceneDepth ?? frame.sceneDepth {
+      recorded.depth = DepthFrame(depth, imageIntrinsics: keyframe.intrinsics, worldFromCamera: keyframe.worldFromCamera)
+      if keyframe.id % 2 == 0 { keyframe.depth = recorded.depth }
     }
     demo.building += 1
-    let buffer = frame.capturedImage, generation = demo.generation
+    let buffer = frame.capturedImage, generation = demo.generation, context = demo.ciContext, recordedKeyframe = recorded
     demo.queue.async { [weak self] in
       let image = PlateDemo.grayImage(buffer)
+      let jpeg = OrbitFrame.jpeg(buffer, context: context)
       DispatchQueue.main.async {
         guard let self, generation == self.demo.generation else { return }
         self.demo.building -= 1
@@ -232,6 +253,8 @@ extension TareCaptureView {
         fittedKeyframe.intrinsics = keyframe.intrinsics.scaled(toWidthPx: image.widthPx, heightPx: image.heightPx)
         let sharpness = image.sharpness
         fittedKeyframe.sharpness = sharpness
+        var recorded = recordedKeyframe
+        recorded.sharpness = sharpness
         if let index = selector.replacementIndex {
           // Never replace a sharper image with a blurrier one just to refresh a cell.
           guard sharpness > (self.demo.views[index].keyframe.sharpness ?? 0) * 1.1 else {
@@ -239,9 +262,11 @@ extension TareCaptureView {
             return
           }
           self.demo.views[index] = EdgeView(keyframe: fittedKeyframe, image: image)
+          if index < self.demo.orbit.count { self.demo.orbit[index] = OrbitFrame(keyframe: recorded, jpeg: jpeg) }
           self.demo.fittedViews = max(0, self.demo.views.count - 3)
         } else {
           self.demo.views.append(EdgeView(keyframe: fittedKeyframe, image: image))
+          self.demo.orbit.append(OrbitFrame(keyframe: recorded, jpeg: jpeg))
         }
         self.demo.selector = selector
         if self.demo.finishRequested || selector.isFull { self.demoFinish() }
