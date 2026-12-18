@@ -93,7 +93,7 @@ enum FoodScanLog {
       "crop": ["x0": crop.x0Px, "y0": crop.y0Px, "width": crop.widthPx, "height": crop.heightPx, "rotatedClockwise": crop.rotatedClockwise],
       "table": ["point": [table.pointWorld.x, table.pointWorld.y, table.pointWorld.z],
                 "normal": [table.normalWorld.x, table.normalWorld.y, table.normalWorld.z]],
-      "rim": ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z], "radiusM": rim.radiusM, "heightM": rim.heightM],
+      "rim": rimJSON(rim),
       "surfaceHeightM": surfaceHeightM, "grid": ["width": scan.gridW, "height": scan.gridH],
     ]
     if let depth = keyframe.depth {
@@ -126,6 +126,19 @@ enum FoodScanLog {
   ///   orbit/frame-<i>.jpg     color image in sensor orientation
   ///   orbit/depth-<i>.f32     LiDAR depth in meters, little-endian float32, row-major
   ///   orbit/confidence-<i>.u8 ARKit confidence 0-2 per depth pixel
+  /// The rim as saved in geometry.json and orbit.json. Non-round rims add their outline:
+  /// a superellipse in the table plane (MealScan `RimOutline`); `radiusM` is then the
+  /// circumscribed radius.
+  static func rimJSON(_ rim: RimEstimate) -> [String: Any] {
+    var json: [String: Any] = ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z],
+                               "radiusM": rim.radiusM, "heightM": rim.heightM]
+    if let o = rim.outline {
+      json["outline"] = ["halfLengthM": o.halfLengthM, "halfWidthM": o.halfWidthM, "rotationRad": o.rotationRad,
+                         "exponent": o.exponent, "areaM2": o.areaM2]
+    }
+    return json
+  }
+
   static func saveOrbit(folder name: String, frames: [OrbitFrame], table: Plane, rim: RimEstimate,
                         lidarRim: RimReference?, surfaceHeightM: Double) {
     let folder = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("orbit", isDirectory: true)
@@ -158,11 +171,12 @@ enum FoodScanLog {
       "frames": rows,
       "table": ["point": [table.pointWorld.x, table.pointWorld.y, table.pointWorld.z],
                 "normal": [table.normalWorld.x, table.normalWorld.y, table.normalWorld.z]],
-      "rim": ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z], "radiusM": rim.radiusM, "heightM": rim.heightM],
+      "rim": rimJSON(rim),
       "surfaceHeightM": surfaceHeightM,
     ]
     // Camera-only rim against the LiDAR rim on the same capture (tare_impl.md §4 validation).
-    if let lidarRim {
+    // The LiDAR reference fits a circle, so it only checks round rims.
+    if let lidarRim, rim.isRound {
       json["lidarRim"] = ["radiusM": lidarRim.radiusM, "heightM": lidarRim.heightM,
                           "diameterErrorMm": 2000 * (rim.radiusM - lidarRim.radiusM),
                           "heightErrorMm": 1000 * (rim.heightM - lidarRim.heightM)]

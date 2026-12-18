@@ -114,6 +114,27 @@ public struct PipelineConfig: Sendable {
     public var refineWindowM = 0.01
     /// Min views for a fit. Source: initial guess.
     public var minViews = 4
+    /// Also fit non-round outlines (square, rectangular and oval dishes) as superellipses.
+    /// Source: a square plate with upturned sides failed the circle fit (field, 2026-12-18).
+    public var fitNonRound = true
+    /// The non-round outline replaces the circle only when its edge support is higher by
+    /// this much, so round plates keep the circle. Source: initial guess.
+    public var nonRoundSupportMargin = 0.04
+    /// Coarse outline search: center step, half-length step, rotation step, the length:width
+    /// ratios tried (1 = square), and the corner exponent tried. Refinement frees all of them.
+    /// Source: initial guess, sized to keep the search near the circle vote's cost.
+    public var outlineCenterStepM = 0.01
+    public var outlineSizeStepM = 0.006
+    public var outlineRotationStepRad = 10 * Double.pi / 180
+    public var outlineAspects = [1.0, 0.7]
+    public var outlineCoarseExponent = 6.0
+    /// Outline samples per template in the coarse vote. Source: initial guess.
+    public var outlineSamples = 40
+    /// Distance inside and outside the outline sampled for its ridge score. Source: initial guess.
+    public var outlineRidgeOffsetM = 0.008
+    /// Extra [1 2 1] blur passes on the coarse outline histogram, so a coarse grid still
+    /// lands on the thin rim line. Source: initial guess.
+    public var outlineSmoothingPasses = 2
 
     public init() {}
   }

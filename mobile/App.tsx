@@ -6,7 +6,7 @@ import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { brand, Button, TareLogo } from './Brand';
 
-type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number } };
+type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number } };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
 type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number };
@@ -157,7 +157,7 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     {demo.stage !== 'idle' ? <Text style={styles.copy}>
       {demo.views} views · {Math.round(demo.coverage * 100)}% coverage{demo.taps > 1 ? ` · ${demo.taps} taps` : ''}{demo.fitting ? ' · fitting…' : ''}
     </Text> : null}
-    {rim ? <Text style={styles.copy}>Rim Ø {rim.diameterMm.toFixed(0)} mm · {rim.heightMm.toFixed(0)} mm high{food?.items.length ? '' : ` · ${demo.spots} probe spots 1 in inside`}</Text> : null}
+    {rim ? <Text style={styles.copy}>{rim.lengthMm && rim.widthMm ? `Rim ${rim.lengthMm.toFixed(0)} × ${rim.widthMm.toFixed(0)} mm` : `Rim Ø ${rim.diameterMm.toFixed(0)} mm`} · {rim.heightMm.toFixed(0)} mm high{food?.items.length ? '' : ` · ${demo.spots} probe spots 1 in inside`}</Text> : null}
     {demo.lidar && rim ? <Text style={styles.copy}>LiDAR check: Ø {demo.lidar.diameterMm.toFixed(0)} mm ({(rim.diameterMm - demo.lidar.diameterMm >= 0 ? '+' : '')}{(rim.diameterMm - demo.lidar.diameterMm).toFixed(0)} mm) · {demo.lidar.heightMm.toFixed(0)} mm high</Text>
       : demo.stage === 'done' && lidar && rim ? <Text style={styles.copy}>LiDAR check unavailable for this plate.</Text> : null}
     </View> : null}

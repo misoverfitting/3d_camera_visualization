@@ -58,8 +58,13 @@ public struct EdgeRimFitter {
     }.max() ?? 0
     guard baseline >= config.minBaselineM else { return .failure(.insufficientBaseline) }
     let prepared = views.map { PreparedView($0, config: config, frame: frame) }
-    guard let coarse = vote(prepared, frame: frame, seed: seed) else { return .failure(.insufficientKeypoints) }
-    let refined = refine(prepared, frame: frame, from: coarse.params)
+    let coarse = vote(prepared, frame: frame, seed: seed)
+    let refined = coarse.map { refine(prepared, frame: frame, from: $0.params) }
+    if config.fitNonRound, let outline = fitOutline(prepared, frame: frame, seed: seed),
+       outline.support > (refined?.support ?? 0) + config.nonRoundSupportMargin {
+      return .success(rimFit(outline, frame: frame, viewCount: views.count))
+    }
+    guard let coarse, let refined else { return .failure(.insufficientKeypoints) }
     let p = refined.params
     let rim = RimEstimate(
       centerWorld: frame.world(SIMD2(p[0], p[1]), heightM: p[3]), radiusM: p[2], heightM: p[3],
@@ -86,28 +91,8 @@ public struct EdgeRimFitter {
     }
     // Per radius index: best (score, cx, cz, h).
     var best = [(score: Double, params: [Double])](repeating: (-.infinity, []), count: radii.count)
-    var histogram = [Float](repeating: 0, count: size * size)
     for heightM in stride(from: 0.0, through: config.maxHeightM + 1e-9, by: config.heightStepM) {
-      for i in histogram.indices { histogram[i] = 0 }
-      for view in views {
-        let weight = Float(1.0 / Double(max(view.edges.count, 1)))
-        for edge in view.edges {
-          let rise = heightM - edge.originHeightM
-          guard edge.directionHeight < -1e-6, rise < 0 else { continue }
-          let t = rise / edge.directionHeight
-          let gx = (edge.origin2D.x + t * edge.direction2D.x - seed.x + extent) / bin
-          let gy = (edge.origin2D.y + t * edge.direction2D.y - seed.y + extent) / bin
-          let x0 = Int(gx.rounded(.down)), y0 = Int(gy.rounded(.down))
-          guard x0 >= 0, y0 >= 0, x0 + 1 < size, y0 + 1 < size else { continue }
-          let fx = Float(gx - Double(x0)), fy = Float(gy - Double(y0))
-          let base = y0 * size + x0
-          histogram[base] += weight * (1 - fx) * (1 - fy)
-          histogram[base + 1] += weight * fx * (1 - fy)
-          histogram[base + size] += weight * (1 - fx) * fy
-          histogram[base + size + 1] += weight * fx * fy
-        }
-      }
-      smooth(&histogram, size: size)
+      let histogram = Self.histogram(views, heightM: heightM, seed: seed, extent: extent, size: size, binM: bin)
       histogram.withUnsafeBufferPointer { h in
         func sample(_ x: Double, _ y: Double) -> Double {
           let gx = (x + extent) / bin, gy = (y + extent) / bin
@@ -144,8 +129,35 @@ public struct EdgeRimFitter {
     return (best[rim].params, best[rim].score)
   }
 
+  /// Every view's edge rays cut by the plane `heightM` above the table, splatted into a
+  /// square histogram of `size` bins centered on `seed`, then blurred once.
+  static func histogram(_ views: [PreparedView], heightM: Double, seed: SIMD2<Double>,
+                                extent: Double, size: Int, binM bin: Double) -> [Float] {
+    var histogram = [Float](repeating: 0, count: size * size)
+    for view in views {
+      let weight = Float(1.0 / Double(max(view.edges.count, 1)))
+      for edge in view.edges {
+        let rise = heightM - edge.originHeightM
+        guard edge.directionHeight < -1e-6, rise < 0 else { continue }
+        let t = rise / edge.directionHeight
+        let gx = (edge.origin2D.x + t * edge.direction2D.x - seed.x + extent) / bin
+        let gy = (edge.origin2D.y + t * edge.direction2D.y - seed.y + extent) / bin
+        let x0 = Int(gx.rounded(.down)), y0 = Int(gy.rounded(.down))
+        guard x0 >= 0, y0 >= 0, x0 + 1 < size, y0 + 1 < size else { continue }
+        let fx = Float(gx - Double(x0)), fy = Float(gy - Double(y0))
+        let base = y0 * size + x0
+        histogram[base] += weight * (1 - fx) * (1 - fy)
+        histogram[base + 1] += weight * fx * (1 - fy)
+        histogram[base + size] += weight * (1 - fx) * fy
+        histogram[base + size + 1] += weight * fx * fy
+      }
+    }
+    smooth(&histogram, size: size)
+    return histogram
+  }
+
   /// Separable [1 2 1]/4 blur so nearby splats reinforce each other.
-  private func smooth(_ h: inout [Float], size: Int) {
+  static func smooth(_ h: inout [Float], size: Int) {
     var tmp = h
     for y in 0..<size { for x in 1..<(size - 1) { tmp[y * size + x] = 0.25 * h[y * size + x - 1] + 0.5 * h[y * size + x] + 0.25 * h[y * size + x + 1] } }
     for y in 1..<(size - 1) { for x in 0..<size { h[y * size + x] = 0.25 * tmp[(y - 1) * size + x] + 0.5 * tmp[y * size + x] + 0.25 * tmp[(y + 1) * size + x] } }

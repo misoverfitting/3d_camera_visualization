@@ -93,7 +93,11 @@ final class PlateDemo {
     if let hint { out["hint"] = hint }
     if let fitError { out["fitError"] = fitError }
     if let rim = fit?.rim {
-      out["rim"] = ["diameterMm": 2000 * rim.radiusM, "heightMm": 1000 * rim.heightM, "support": rim.confidence]
+      var json: [String: Any] = ["diameterMm": 2000 * rim.radiusM, "heightMm": 1000 * rim.heightM, "support": rim.confidence]
+      if let outline = rim.outline {
+        json["lengthMm"] = 2000 * outline.halfLengthM; json["widthMm"] = 2000 * outline.halfWidthM
+      }
+      out["rim"] = json
     }
     out["heightOffsetMm"] = 1000 * heightOffsetM
     if let lidar { out["lidar"] = ["diameterMm": 2000 * lidar.radiusM, "heightMm": 1000 * lidar.heightM] }
@@ -295,7 +299,8 @@ extension TareCaptureView {
       let result = EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed)
       let rim = try? result.get().rim
       let supported = ((try? result.get().edgeSupport) ?? 0) >= minSupport
-      let lidar = final ? rim.flatMap { rim in
+      // The LiDAR reference fits a circle: skip it for square and oval dishes.
+      let lidar = final ? rim.flatMap { rim in rim.isRound ? rim : nil }.flatMap { rim in
         LidarRimReference().estimate(keyframes: views.map(\.keyframe), tablePlane: table,
                                      approximateCenterWorld: rim.centerWorld, searchRadiusM: rim.radiusM * 1.3 + 0.03)
       } : nil
@@ -382,13 +387,33 @@ extension TareCaptureView {
       demo.node.addChildNode(marker)
     }
     guard let rim = demo.fit?.rim, let table = demo.table else { return }
-    let torus = SCNTorus(ringRadius: CGFloat(rim.radiusM), pipeRadius: 0.0012)
     let supported = (demo.fit?.edgeSupport ?? 0) >= (demo.selector?.config.minRimSupport ?? 0.3)
-    torus.materials = [demoMaterial(supported ? UIColor(red: 1, green: 0.416, blue: 0, alpha: 1) : .systemYellow)]
-    let ring = SCNNode(geometry: torus)
-    ring.simdPosition = SIMD3<Float>(rim.centerWorld)
-    ring.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: SIMD3<Float>(table.normalWorld))
-    demo.node.addChildNode(ring)
+    let rimMaterial = demoMaterial(supported ? UIColor(red: 1, green: 0.416, blue: 0, alpha: 1) : .systemYellow)
+    if rim.outline == nil {
+      let torus = SCNTorus(ringRadius: CGFloat(rim.radiusM), pipeRadius: 0.0012)
+      torus.materials = [rimMaterial]
+      let ring = SCNNode(geometry: torus)
+      ring.simdPosition = SIMD3<Float>(rim.centerWorld)
+      ring.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: SIMD3<Float>(table.normalWorld))
+      demo.node.addChildNode(ring)
+    } else {
+      // Square or oval: a closed chain of thin tubes along the outline.
+      let center = table.coordinates2D(rim.centerWorld), count = 96
+      let points = (0..<count).map { i -> SIMD3<Float> in
+        let angle = 2 * Double.pi * Double(i) / Double(count)
+        return SIMD3<Float>(table.pointWorld(at: center + rim.outlineOffset(towardRad: angle), heightM: rim.heightM))
+      }
+      for i in 0..<count {
+        let a = points[i], b = points[(i + 1) % count], length = simd_distance(a, b)
+        guard length > 1e-5 else { continue }
+        let tube = SCNCylinder(radius: 0.0012, height: CGFloat(length))
+        tube.materials = [rimMaterial]
+        let segment = SCNNode(geometry: tube)
+        segment.simdPosition = (a + b) / 2
+        segment.simdOrientation = simd_quatf(from: SIMD3(0, 1, 0), to: (b - a) / length)
+        demo.node.addChildNode(segment)
+      }
+    }
     // Flat discs lying on the surface read as "on the plate"; spheres looked like they floated.
     let up = SIMD3<Float>(table.normalWorld)
     // Once food is labeled, its points replace the generic ring of probe spots.

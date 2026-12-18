@@ -222,7 +222,7 @@ extension TareCaptureView {
           let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
             "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg, "photo": photo.json,
             "fusion": classifier.fusion.map { ["alpha": $0.alpha, "beta": $0.beta, "segmenterProbs": scan.fusedWithSegmenter] as Any } ?? NSNull(),
-            "rimDiameterMm": rim.radiusM * 2000, "surfaceHeightMm": surfaceHeightM * 1000])
+            "rimDiameterMm": rim.radiusM * 2000, "rim": FoodScanLog.rimJSON(rim), "surfaceHeightMm": surfaceHeightM * 1000])
           if let saved {
             FoodScanLog.saveGeometry(folder: saved, keyframe: photo.keyframe, crop: crop, table: table, rim: rim,
                                      surfaceHeightM: surfaceHeightM, scan: scan)

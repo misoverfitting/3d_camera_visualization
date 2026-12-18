@@ -1,3 +1,4 @@
+import Foundation
 import simd
 
 public enum ContainerType: String, Codable, Sendable { case plate, bowl, other }
@@ -19,7 +20,51 @@ public struct RimObservation: Sendable {
   }
 }
 
-/// A round rim modeled as a circle parallel to the table plane.
+/// A rim outline that need not be round: a superellipse in the rim plane,
+/// |x/halfLength|^n + |y/halfWidth|^n = 1 in axes turned `rotationRad` from the table
+/// plane's x axis (toward its z axis). n = 2 is a circle or ellipse; larger n gives
+/// squarer corners (a square plate with rounded corners is n of about 4 to 10).
+/// Star-shaped about its center, so scaling a polar radius scales the whole outline.
+public struct RimOutline: Sendable, Equatable {
+  public var halfLengthM: Double
+  public var halfWidthM: Double
+  public var rotationRad: Double
+  public var exponent: Double
+
+  public init(halfLengthM: Double, halfWidthM: Double, rotationRad: Double, exponent: Double) {
+    self.halfLengthM = halfLengthM; self.halfWidthM = halfWidthM; self.rotationRad = rotationRad; self.exponent = exponent
+  }
+
+  public static func circle(radiusM: Double) -> RimOutline {
+    RimOutline(halfLengthM: radiusM, halfWidthM: radiusM, rotationRad: 0, exponent: 2)
+  }
+
+  /// Distance from the center to the outline toward `angleRad` (table-plane angle, from x toward z).
+  public func radiusM(towardRad angleRad: Double) -> Double {
+    let c = abs(cos(angleRad - rotationRad)) / halfLengthM, s = abs(sin(angleRad - rotationRad)) / halfWidthM
+    // Scale by the larger term first so high exponents do not underflow.
+    let m = max(c, s)
+    guard m > 0 else { return 0 }
+    return 1 / (m * pow(pow(c / m, exponent) + pow(s / m, exponent), 1 / exponent))
+  }
+
+  /// Largest center-to-outline distance (a square's corner).
+  public var circumscribedRadiusM: Double {
+    (0..<360).map { radiusM(towardRad: Double($0) * .pi / 180) }.max() ?? max(halfLengthM, halfWidthM)
+  }
+
+  public var areaM2: Double {
+    4 * halfLengthM * halfWidthM * pow(tgamma(1 + 1 / exponent), 2) / tgamma(1 + 2 / exponent)
+  }
+
+  /// Within a millimetre of a circle.
+  public var isRound: Bool {
+    let radii = (0..<180).map { radiusM(towardRad: Double($0) * .pi / 90) }
+    return (radii.max()! - radii.min()!) < 0.002
+  }
+}
+
+/// A rim parallel to the table plane: a circle, or `outline` when the dish is not round.
 public struct RimEstimate: Sendable {
   public var centerWorld: SIMD3<Double>
   public var radiusM: Double
@@ -34,7 +79,30 @@ public struct RimEstimate: Sendable {
   /// Heuristic 0...1 (see `PipelineConfig.Rim`).
   public var confidence: Double
 
+  /// Nil for a round rim of `radiusM`. When set, `radiusM` is its circumscribed radius,
+  /// so a radius test against it never cuts off part of the dish.
+  public var outline: RimOutline? = nil
+
   public var diameterM: Double { 2 * radiusM }
+
+  /// The outline, a circle of `radiusM` for round rims.
+  public var shape: RimOutline { outline ?? .circle(radiusM: radiusM) }
+  public var isRound: Bool { outline.map(\.isRound) ?? true }
+
+  /// Distance from the center to the outline (scaled by `scale`) toward `angleRad`.
+  public func reachM(towardRad angleRad: Double, scale: Double = 1) -> Double {
+    scale * (outline?.radiusM(towardRad: angleRad) ?? radiusM)
+  }
+
+  /// In-plane offset from the center to the outline (scaled by `scale`) toward `angleRad`.
+  public func outlineOffset(towardRad angleRad: Double, scale: Double = 1) -> SIMD2<Double> {
+    reachM(towardRad: angleRad, scale: scale) * SIMD2(cos(angleRad), sin(angleRad))
+  }
+
+  /// Whether a table-plane offset from the center lies inside the outline scaled by `scale`.
+  public func contains(offset: SIMD2<Double>, scale: Double = 1) -> Bool {
+    simd_length(offset) <= reachM(towardRad: atan2(offset.y, offset.x), scale: scale)
+  }
 }
 
 public struct ContainerGeometry: Sendable {

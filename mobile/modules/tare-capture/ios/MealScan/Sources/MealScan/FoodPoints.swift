@@ -13,13 +13,13 @@ public struct ImageCrop: Sendable {
     self.rotatedClockwise = rotatedClockwise
   }
 
-  /// Crop around a rim circle (scaled by `margin`) as seen from `keyframe`, clamped to the image.
+  /// Crop around the rim outline (scaled by `margin`) as seen from `keyframe`, clamped to the image.
   public static func around(_ rim: RimEstimate, tablePlane: Plane, in keyframe: Keyframe, margin: Double,
                             rotatedClockwise: Bool) -> ImageCrop? {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     let pixels = (0..<48).compactMap { i -> SIMD2<Double>? in
       let a = 2 * .pi * Double(i) / 48
-      return keyframe.projectPx(frame.world(center + margin * rim.radiusM * SIMD2(cos(a), sin(a)), heightM: rim.heightM))
+      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: margin), heightM: rim.heightM))
     }
     guard pixels.count == 48 else { return nil }
     let k = keyframe.intrinsics
@@ -51,14 +51,14 @@ public struct ImageCrop: Sendable {
     return SIMD2((edge.x - x0Px) / widthPx, (edge.y - y0Px) / heightPx)
   }
 
-  /// The rim circle scaled by `scale` (e.g. 0.9 for just inside the rim), as a polygon in
+  /// The rim outline scaled by `scale` (e.g. 0.9 for just inside the rim), as a polygon in
   /// this crop's normalized coordinates. Nil if any of it is behind the camera.
   public func outline(of rim: RimEstimate, tablePlane: Plane, in keyframe: Keyframe, scale: Double = 1,
                       atHeightM heightM: Double? = nil, count: Int = 64) -> [SIMD2<Double>]? {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     let points = (0..<count).compactMap { i -> SIMD2<Double>? in
       let a = 2 * .pi * Double(i) / Double(count)
-      return keyframe.projectPx(frame.world(center + scale * rim.radiusM * SIMD2(cos(a), sin(a)), heightM: heightM ?? rim.heightM))
+      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: scale), heightM: heightM ?? rim.heightM))
         .map { normalized(sensorPixel: $0) }
     }
     return points.count == count ? points : nil
@@ -75,13 +75,13 @@ public struct FoodPoint: Sendable {
 public enum FoodPointLifter {
   /// Depth at the pixel when the keyframe has it and the hit lies on the dish; otherwise
   /// the pixel's ray cut by the plane `surfaceHeightM` above the table. Nil if off the dish:
-  /// farther than `reach` rim radii from its center (more than 1 for food over the edge).
+  /// outside the rim outline scaled by `reach` (more than 1 for food over the edge).
   public static func lift(_ pixel: SIMD2<Double>, keyframe: Keyframe, rim: RimEstimate, tablePlane: Plane,
                           surfaceHeightM: Double, reach: Double = 1.02) -> FoodPoint? {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     func onDish(_ p: SIMD3<Double>) -> Bool {
       let h = frame.height(p)
-      return simd_distance(frame.coordinates(p), center) <= rim.radiusM * reach && h > -0.01 && h < rim.heightM + 0.15
+      return rim.contains(offset: frame.coordinates(p) - center, scale: reach) && h > -0.01 && h < rim.heightM + 0.15
     }
     if let depth = keyframe.depth {
       let sx = Double(depth.widthPx) / Double(keyframe.intrinsics.widthPx)
