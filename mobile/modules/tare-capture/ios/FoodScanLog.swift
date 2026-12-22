@@ -134,7 +134,8 @@ enum FoodScanLog {
                                "radiusM": rim.radiusM, "heightM": rim.heightM]
     if let o = rim.outline {
       json["outline"] = ["halfLengthM": o.halfLengthM, "halfWidthM": o.halfWidthM, "rotationRad": o.rotationRad,
-                         "exponent": o.exponent, "areaM2": o.areaM2]
+                         "exponent": o.exponent, "areaM2": o.areaM2,
+                         "riseAlongLengthM": o.riseAlongLengthM, "riseAlongWidthM": o.riseAlongWidthM, "riseExponent": o.riseExponent]
     }
     return json
   }

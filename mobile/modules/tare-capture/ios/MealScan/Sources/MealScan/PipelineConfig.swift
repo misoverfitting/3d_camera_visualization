@@ -126,8 +126,23 @@ public struct PipelineConfig: Sendable {
     public var outlineCenterStepM = 0.01
     public var outlineSizeStepM = 0.006
     public var outlineRotationStepRad = 10 * Double.pi / 180
-    public var outlineAspects = [1.0, 0.7]
+    public var outlineAspects = [1.0, 0.8, 0.6]
     public var outlineCoarseExponent = 6.0
+    /// Vote peaks (over size) refined against the images, and the weakest peak score kept,
+    /// as a fraction of the best. Source: initial guess.
+    public var outlineCandidates = 3
+    public var outlineCandidateScoreFraction = 0.4
+    /// The rim is the largest refined outline whose edge support is at least this fraction
+    /// of the best one's. Source: initial guess.
+    public var outlineOutermostSupportFraction = 0.85
+    /// Side scan: how far each half-size may move from the vote, and the largest rise of
+    /// raised sides above the ends. Source: initial guess (curved-up sides of a few cm).
+    public var outlineSideScanM = 0.03
+    public var outlineMaxRiseM = 0.04
+    /// In a side scan, the outermost size whose support is at least this fraction of the
+    /// scan's best wins. Tighter than between candidates: a looser one lets a side drift
+    /// outward with a compensating rise. Source: synthetic plates, 2026-12-18.
+    public var outlineSideScanSupportFraction = 0.93
     /// Outline samples per template in the coarse vote. Source: initial guess.
     public var outlineSamples = 40
     /// Distance inside and outside the outline sampled for its ridge score. Source: initial guess.

@@ -19,7 +19,7 @@ public struct ImageCrop: Sendable {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     let pixels = (0..<48).compactMap { i -> SIMD2<Double>? in
       let a = 2 * .pi * Double(i) / 48
-      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: margin), heightM: rim.heightM))
+      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: margin), heightM: rim.heightM(towardRad: a)))
     }
     guard pixels.count == 48 else { return nil }
     let k = keyframe.intrinsics
@@ -58,7 +58,7 @@ public struct ImageCrop: Sendable {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     let points = (0..<count).compactMap { i -> SIMD2<Double>? in
       let a = 2 * .pi * Double(i) / Double(count)
-      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: scale), heightM: heightM ?? rim.heightM))
+      return keyframe.projectPx(frame.world(center + rim.outlineOffset(towardRad: a, scale: scale), heightM: heightM ?? rim.heightM(towardRad: a)))
         .map { normalized(sensorPixel: $0) }
     }
     return points.count == count ? points : nil
@@ -81,7 +81,7 @@ public enum FoodPointLifter {
     let frame = PlaneFrame(tablePlane), center = frame.coordinates(rim.centerWorld)
     func onDish(_ p: SIMD3<Double>) -> Bool {
       let h = frame.height(p)
-      return rim.contains(offset: frame.coordinates(p) - center, scale: reach) && h > -0.01 && h < rim.heightM + 0.15
+      return rim.contains(offset: frame.coordinates(p) - center, scale: reach) && h > -0.01 && h < rim.topHeightM + 0.15
     }
     if let depth = keyframe.depth {
       let sx = Double(depth.widthPx) / Double(keyframe.intrinsics.widthPx)

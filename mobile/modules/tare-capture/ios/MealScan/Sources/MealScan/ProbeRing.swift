@@ -19,7 +19,7 @@ public enum ProbeRing {
     let frame = PlaneFrame(tablePlane)
     let center = frame.coordinates(rim.centerWorld)
     let surface = surfacePointsWorld.map { (position: frame.coordinates($0), heightM: frame.height($0)) }
-      .filter { $0.heightM > -0.005 && $0.heightM < rim.heightM + 0.1 && rim.contains(offset: $0.position - center) }
+      .filter { $0.heightM > -0.005 && $0.heightM < rim.topHeightM + 0.1 && rim.contains(offset: $0.position - center) }
     let placed = (0..<config.count).map { i -> (position: SIMD2<Double>, heightM: Double?) in
       let angle = startAngleRad + 2 * .pi * Double(i) / Double(config.count)
       let position = center + (rim.reachM(towardRad: angle) - config.insetM) * SIMD2(cos(angle), sin(angle))

@@ -25,15 +25,42 @@ public struct RimObservation: Sendable {
 /// plane's x axis (toward its z axis). n = 2 is a circle or ellipse; larger n gives
 /// squarer corners (a square plate with rounded corners is n of about 4 to 10).
 /// Star-shaped about its center, so scaling a polar radius scales the whole outline.
+///
+/// The rim need not be level: plates with curved-up sides have a higher rim along those
+/// sides. The rim's height above `RimEstimate.heightM` at an outline point (x, y) in the
+/// outline's axes is riseAlongLength·|x/halfLength|^p + riseAlongWidth·|y/halfWidth|^p,
+/// so riseAlongWidth raises the two long sides and riseAlongLength the two ends.
 public struct RimOutline: Sendable, Equatable {
   public var halfLengthM: Double
   public var halfWidthM: Double
   public var rotationRad: Double
   public var exponent: Double
+  public var riseAlongLengthM: Double
+  public var riseAlongWidthM: Double
+  public var riseExponent: Double
 
-  public init(halfLengthM: Double, halfWidthM: Double, rotationRad: Double, exponent: Double) {
+  public init(halfLengthM: Double, halfWidthM: Double, rotationRad: Double, exponent: Double,
+              riseAlongLengthM: Double = 0, riseAlongWidthM: Double = 0, riseExponent: Double = 4) {
     self.halfLengthM = halfLengthM; self.halfWidthM = halfWidthM; self.rotationRad = rotationRad; self.exponent = exponent
+    self.riseAlongLengthM = riseAlongLengthM; self.riseAlongWidthM = riseAlongWidthM; self.riseExponent = riseExponent
   }
+
+  public var isLevel: Bool { abs(riseAlongLengthM) < 0.001 && abs(riseAlongWidthM) < 0.001 }
+
+  /// Rim height above the base height at an in-plane offset from the center (on or inside the outline).
+  public func riseM(atOffset p: SIMD2<Double>) -> Double {
+    guard !isLevel else { return 0 }
+    let c = cos(rotationRad), s = sin(rotationRad)
+    let x = abs(c * p.x + s * p.y) / halfLengthM, y = abs(-s * p.x + c * p.y) / halfWidthM
+    return riseAlongLengthM * pow(min(x, 1.5), riseExponent) + riseAlongWidthM * pow(min(y, 1.5), riseExponent)
+  }
+
+  /// Rim height above the base height where the outline meets the direction `angleRad`.
+  public func riseM(towardRad angleRad: Double) -> Double {
+    isLevel ? 0 : riseM(atOffset: radiusM(towardRad: angleRad) * SIMD2(cos(angleRad), sin(angleRad)))
+  }
+
+  public var maxRiseM: Double { max(0, riseAlongLengthM) + max(0, riseAlongWidthM) }
 
   public static func circle(radiusM: Double) -> RimOutline {
     RimOutline(halfLengthM: radiusM, halfWidthM: radiusM, rotationRad: 0, exponent: 2)
@@ -57,8 +84,9 @@ public struct RimOutline: Sendable, Equatable {
     4 * halfLengthM * halfWidthM * pow(tgamma(1 + 1 / exponent), 2) / tgamma(1 + 2 / exponent)
   }
 
-  /// Within a millimetre of a circle.
+  /// Within a millimetre of a level circle.
   public var isRound: Bool {
+    guard isLevel else { return false }
     let radii = (0..<180).map { radiusM(towardRad: Double($0) * .pi / 90) }
     return (radii.max()! - radii.min()!) < 0.002
   }
@@ -98,6 +126,15 @@ public struct RimEstimate: Sendable {
   public func outlineOffset(towardRad angleRad: Double, scale: Double = 1) -> SIMD2<Double> {
     reachM(towardRad: angleRad, scale: scale) * SIMD2(cos(angleRad), sin(angleRad))
   }
+
+  /// Rim height above the table where the outline meets the direction `angleRad`
+  /// (`heightM` everywhere for a level rim).
+  public func heightM(towardRad angleRad: Double) -> Double {
+    heightM + (outline?.riseM(towardRad: angleRad) ?? 0)
+  }
+
+  /// Highest point of the rim above the table.
+  public var topHeightM: Double { heightM + (outline?.maxRiseM ?? 0) }
 
   /// Whether a table-plane offset from the center lies inside the outline scaled by `scale`.
   public func contains(offset: SIMD2<Double>, scale: Double = 1) -> Bool {

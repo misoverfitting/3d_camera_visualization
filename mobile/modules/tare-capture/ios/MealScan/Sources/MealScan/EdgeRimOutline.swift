@@ -4,29 +4,43 @@ import simd
 /// Non-round rims for `EdgeRimFitter`: square, rectangular and oval dishes, fitted as a
 /// superellipse (`RimOutline`) with the same three steps as the circle.
 ///
-/// 1. Vote: the same edge histograms per candidate height, scored with outline templates
-///    (two length:width ratios, every rotation, squarish corners) over center and size.
-///    The ridge score compares the outline with the same outline moved in and out.
-///    The outermost strong outline wins, as for circles.
-/// 2. A finer grid at the best height (and two either side) over every parameter.
+/// 1. Vote: the same edge histograms per candidate height, scored with level outline
+///    templates (three length:width ratios, every rotation, squarish corners) over center
+///    and size. The ridge score compares the outline with the same outline moved in and
+///    out. The strongest few peaks over size become candidates.
+/// 2. Per candidate: a finer grid at its height (and two either side) over every
+///    parameter, then a side scan: each axis's half-size over ±4 cm, each with its best
+///    rise, scored on the images. This moves a side that sat on the plate's well out to
+///    the rim, and finds sides raised above the ends (plates with curved-up sides), which
+///    a level outline would put too far out.
 /// 3. Refine: maximize the gradient response across the projected outline in every view.
+/// The rim is the largest candidate whose image support is close to the best.
 ///
-/// Parameters throughout: [centerX, centerZ, halfLength, halfWidth, rotation, exponent, height].
+/// Parameters throughout: [centerX, centerZ, halfLength, halfWidth, rotation, exponent,
+/// height, riseAlongLength, riseAlongWidth, riseExponent].
 extension EdgeRimFitter {
   struct OutlineFit {
     var params: [Double]
     var voteScore: Double
     var support: Double
-    var outline: RimOutline {
-      RimOutline(halfLengthM: params[2], halfWidthM: params[3], rotationRad: params[4], exponent: params[5])
-    }
+    var outline: RimOutline { EdgeRimFitter.outline(params) }
   }
 
   func fitOutline(_ views: [PreparedView], frame: PlaneFrame, seed: SIMD2<Double>) -> OutlineFit? {
-    guard let coarse = outlineVote(views, seed: seed) else { return nil }
-    let fine = outlineGrid(views, seed: seed, around: coarse.params)
-    let refined = refineOutline(views, frame: frame, from: fine.params)
-    return OutlineFit(params: refined.params, voteScore: coarse.score, support: refined.support)
+    let candidates = outlineVote(views, seed: seed)
+    guard !candidates.isEmpty else { return nil }
+    // Every strong vote peak is refined against the images; the vote alone over-rewards
+    // large outlines that graze several edges.
+    let fits = candidates.map { coarse -> OutlineFit in
+      let fine = outlineGrid(views, seed: seed, around: coarse.params)
+      let sides = scanSides(views, frame: frame, from: fine.params + [0, 0, 4])
+      let refined = refineOutline(views, frame: frame, from: sides)
+      return OutlineFit(params: refined.params, voteScore: coarse.score, support: refined.support)
+    }
+    let top = fits.map(\.support).max()!
+    // Outermost of the nearly best: the rim, not the plate's well or the food.
+    return fits.filter { $0.support >= config.outlineOutermostSupportFraction * top }
+      .max { $0.outline.areaM2 < $1.outline.areaM2 }
   }
 
   func rimFit(_ fit: OutlineFit, frame: PlaneFrame, viewCount: Int) -> EdgeRimFit {
@@ -34,7 +48,9 @@ extension EdgeRimFitter {
     // Report the long side as the length.
     if outline.halfWidthM > outline.halfLengthM {
       outline = RimOutline(halfLengthM: outline.halfWidthM, halfWidthM: outline.halfLengthM,
-                           rotationRad: outline.rotationRad + .pi / 2, exponent: outline.exponent)
+                           rotationRad: outline.rotationRad + .pi / 2, exponent: outline.exponent,
+                           riseAlongLengthM: outline.riseAlongWidthM, riseAlongWidthM: outline.riseAlongLengthM,
+                           riseExponent: outline.riseExponent)
     }
     outline.rotationRad = remainder(outline.rotationRad, .pi)
     let p = fit.params
@@ -47,6 +63,12 @@ extension EdgeRimFitter {
       centerWorld: rim.centerWorld, radiusM: (outline.areaM2 / .pi).squareRoot(), heightM: rim.heightM,
       radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0, method: .orbitEdges,
       viewCount: viewCount, confidence: fit.support) : rim, voteScore: fit.voteScore, edgeSupport: fit.support)
+  }
+
+  static func outline(_ p: [Double]) -> RimOutline {
+    RimOutline(halfLengthM: p[2], halfWidthM: p[3], rotationRad: p[4], exponent: p[5],
+               riseAlongLengthM: p.count > 9 ? p[7] : 0, riseAlongWidthM: p.count > 9 ? p[8] : 0,
+               riseExponent: p.count > 9 ? p[9] : 4)
   }
 
   // MARK: Templates
@@ -97,7 +119,7 @@ extension EdgeRimFitter {
 
   // MARK: Vote
 
-  private func outlineVote(_ views: [PreparedView], seed: SIMD2<Double>) -> (params: [Double], score: Double)? {
+  private func outlineVote(_ views: [PreparedView], seed: SIMD2<Double>) -> [(score: Double, params: [Double])] {
     let bin = config.binM, extent = outlineExtent
     let size = Int((2 * extent / bin).rounded(.up)) + 1
     let sizes = stride(from: config.minRadiusM, through: config.maxRadiusM + 1e-9, by: config.outlineSizeStepM).map { $0 }
@@ -142,15 +164,14 @@ extension EdgeRimFitter {
       }
     }
     let best: [Best] = sizes.indices.map { i in perHeight.map { $0[i] }.max { $0.score < $1.score }! }
-    let candidates = best.indices.filter { best[$0].score > 0 }
-    guard let top = candidates.map({ best[$0].score }).max() else { return nil }
-    // Outermost local maximum nearly as strong as the best: the rim, not a well or food.
-    let peaks = candidates.filter { i in
-      best[i].score >= config.outermostScoreFraction * top
+    let positive = best.indices.filter { best[$0].score > 0 }
+    guard let top = positive.map({ best[$0].score }).max() else { return [] }
+    // Local maxima over size that are reasonably strong, strongest first.
+    let peaks = positive.filter { i in
+      best[i].score >= config.outlineCandidateScoreFraction * top
         && best[i].score >= best[max(i - 1, 0)].score && best[i].score >= best[min(i + 1, best.count - 1)].score
     }
-    guard let rim = peaks.max() else { return nil }
-    return (best[rim].params, best[rim].score)
+    return peaks.sorted { best[$0].score > best[$1].score }.prefix(config.outlineCandidates).map { best[$0] }
   }
 
   // MARK: Fine grid
@@ -163,7 +184,7 @@ extension EdgeRimFitter {
     let rotations = [-6.0, -3, 0, 3, 6].map { p[4] + $0 * .pi / 180 }
     let lengths = stride(from: -0.006, through: 0.0061, by: 0.002).map { p[2] + $0 }.filter { $0 > 0.02 }
     let aspect = p[3] / p[2]
-    let aspects = aspect >= 0.999 ? [1.0] : [aspect - 0.05, aspect, aspect + 0.05]
+    let aspects = [-0.1, -0.05, 0, 0.05, 0.1].map { aspect + $0 }.filter { $0 > 0.3 && $0 <= 1.0001 }
     let templates = rotations.flatMap { r in aspects.flatMap { a in [3.0, 4.5, 6, 9, 14].map {
       OutlineTemplate(aspect: a, rotationRad: r, exponent: $0, samples: 96)
     } } }
@@ -197,18 +218,67 @@ extension EdgeRimFitter {
     return (best?.params ?? p, best?.score ?? 0)
   }
 
+  // MARK: Side scan
+
+  private func scanSides(_ views: [PreparedView], frame: PlaneFrame, from initial: [Double]) -> [Double] {
+    var p = initial
+    let samples = config.ringSamples / 2
+    for _ in 0..<2 {
+      // Width axis (its sides at ±halfWidth), then length axis; each side moves on its own,
+      // the opposite side staying put, so an off-center vote is corrected too.
+      for (sizeIndex, riseIndex, axisAngle) in [(3, 8, Double.pi / 2), (2, 7, 0.0)] {
+        for sign in [1.0, -1.0] {
+          let a = p[4] + axisAngle, axis = SIMD2(cos(a), sin(a)) * sign
+          let shifts = stride(from: max(-config.outlineSideScanM, 2 * (0.6 * config.minRadiusM - p[sizeIndex])),
+                              through: min(config.outlineSideScanM, 2 * (1.05 * config.maxRadiusM - p[sizeIndex])), by: 0.002).map { $0 }
+          let rises = stride(from: -p[6], through: config.outlineMaxRiseM + 1e-9, by: 0.004).map { $0 }
+          guard !shifts.isEmpty else { continue }
+          func moved(_ q: [Double], _ shift: Double) -> [Double] {
+            var q = q
+            q[sizeIndex] += shift / 2
+            q[0] += axis.x * shift / 2; q[1] += axis.y * shift / 2
+            return q
+          }
+          var best = [(support: Double, rise: Double)](repeating: (0, 0), count: shifts.count)
+          let base = p
+          best.withUnsafeMutableBufferPointer { out in
+            let out = out
+            DispatchQueue.concurrentPerform(iterations: shifts.count) { i in
+              var q = moved(base, shifts[i]), top: (support: Double, rise: Double) = (-1, 0)
+              for rise in rises {
+                q[riseIndex] = rise
+                let support = outlineSupport(views, frame: frame, params: q, samples: samples)
+                if support > top.support { top = (support, rise) }
+              }
+              out[i] = top
+            }
+          }
+          guard let top = best.map(\.support).max(), top > 0 else { continue }
+          // Outermost local optimum close to the best: the rim, not the well inside it.
+          let peaks = best.indices.filter { i in
+            best[i].support >= config.outlineSideScanSupportFraction * top
+              && best[i].support >= best[max(i - 1, 0)].support && best[i].support >= best[min(i + 1, best.count - 1)].support
+          }
+          if let i = peaks.max() { p = moved(p, shifts[i]); p[riseIndex] = best[i].rise }
+        }
+      }
+    }
+    return p
+  }
+
   // MARK: Refine
 
   /// Mean normalized gradient across the projected outline, over all views (as for circles).
   func outlineSupport(_ views: [PreparedView], frame: PlaneFrame, params p: [Double], samples: Int) -> Double {
-    let outline = RimOutline(halfLengthM: p[2], halfWidthM: p[3], rotationRad: p[4], exponent: p[5])
+    let outline = Self.outline(p)
     let center = SIMD2(p[0], p[1]), heightM = p[6]
+    func point(_ a: Double) -> SIMD3<Double> {
+      let offset = outline.radiusM(towardRad: a) * SIMD2(cos(a), sin(a))
+      return frame.world(center + offset, heightM: heightM + outline.riseM(atOffset: offset))
+    }
     let points = (0..<samples).map { i -> (SIMD3<Double>, SIMD3<Double>) in
       let a = 2 * Double.pi * Double(i) / Double(samples)
-      let r = outline.radiusM(towardRad: a)
-      let b = a + 0.002 / max(r, 0.01)
-      return (frame.world(center + r * SIMD2(cos(a), sin(a)), heightM: heightM),
-              frame.world(center + outline.radiusM(towardRad: b) * SIMD2(cos(b), sin(b)), heightM: heightM))
+      return (point(a), point(a + 0.002 / max(outline.radiusM(towardRad: a), 0.01)))
     }
     var total = 0.0, valid = 0
     for view in views {
@@ -230,13 +300,14 @@ extension EdgeRimFitter {
   private func refineOutline(_ views: [PreparedView], frame: PlaneFrame, from initial: [Double]) -> (params: [Double], support: Double) {
     let samples = 2 * config.ringSamples
     let window = config.refineWindowM
-    let result = Numerics.nelderMead(initial: initial, steps: [0.003, 0.003, 0.003, 0.003, 0.04, 1.0, 0.003],
-                                     maxEvaluations: 500) { p in
+    let result = Numerics.nelderMead(initial: initial, steps: [0.003, 0.003, 0.003, 0.003, 0.04, 1.0, 0.003, 0.003, 0.003, 1.0],
+                                     maxEvaluations: 800) { p in
       guard abs(p[0] - initial[0]) <= window, abs(p[1] - initial[1]) <= window,
             abs(p[2] - initial[2]) <= window, abs(p[3] - initial[3]) <= window,
             abs(p[4] - initial[4]) <= 0.15, p[5] >= 2, p[5] <= 20, abs(p[6] - initial[6]) <= window,
+            abs(p[7] - initial[7]) <= window, abs(p[8] - initial[8]) <= window, p[9] >= 1.5, p[9] <= 12,
             min(p[2], p[3]) >= 0.6 * config.minRadiusM, max(p[2], p[3]) <= config.maxRadiusM * 1.05,
-            p[6] >= 0, p[6] <= config.maxHeightM else { return 1 }
+            p[6] >= 0, p[6] <= config.maxHeightM, p[6] + min(0, p[7]) + min(0, p[8]) >= 0 else { return 1 }
       return -outlineSupport(views, frame: frame, params: p, samples: samples)
     }
     let initialSupport = outlineSupport(views, frame: frame, params: initial, samples: samples)

@@ -96,6 +96,7 @@ final class PlateDemo {
       var json: [String: Any] = ["diameterMm": 2000 * rim.radiusM, "heightMm": 1000 * rim.heightM, "support": rim.confidence]
       if let outline = rim.outline {
         json["lengthMm"] = 2000 * outline.halfLengthM; json["widthMm"] = 2000 * outline.halfWidthM
+        json["topHeightMm"] = 1000 * rim.topHeightM
       }
       out["rim"] = json
     }
@@ -401,7 +402,7 @@ extension TareCaptureView {
       let center = table.coordinates2D(rim.centerWorld), count = 96
       let points = (0..<count).map { i -> SIMD3<Float> in
         let angle = 2 * Double.pi * Double(i) / Double(count)
-        return SIMD3<Float>(table.pointWorld(at: center + rim.outlineOffset(towardRad: angle), heightM: rim.heightM))
+        return SIMD3<Float>(table.pointWorld(at: center + rim.outlineOffset(towardRad: angle), heightM: rim.heightM(towardRad: angle)))
       }
       for i in 0..<count {
         let a = points[i], b = points[(i + 1) % count], length = simd_distance(a, b)

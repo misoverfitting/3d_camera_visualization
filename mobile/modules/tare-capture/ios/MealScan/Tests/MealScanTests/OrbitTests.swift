@@ -23,29 +23,42 @@ struct DishImageScene {
     let d = SIMD2(simd_dot(ray.directionWorld, frame.x), simd_dot(ray.directionWorld, frame.z))
     let dh = simd_dot(ray.directionWorld, frame.normal)
     guard dh < 0 else { return 0.5 }
+    if let outline {
+      // March down from above the highest rim. The dish's top surface rises like its rim
+      // (RimOutline.riseM), so curved-up sides stand above the ends; below it is side wall.
+      let stepM = 0.0005, topM = rimHeightM + outline.maxRiseM + 0.001
+      var h = topM
+      while h > 0 {
+        let q = o + (h - oh) / dh * d
+        if inside(q) {
+          let surfaceM = rimHeightM + outline.riseM(atOffset: q)
+          if h <= surfaceM {
+            guard surfaceM - h < 2 * stepM else { return 0.6 }
+            if let food, simd_distance(q, food.center) <= food.radiusM { return 0.35 }
+            return inside(q, scale: wellRadiusM / radiusM) ? 0.78 : 0.93
+          }
+        }
+        h -= stepM
+      }
+      return tableIntensity(o + (0 - oh) / dh * d + center)
+    }
     let top = o + (rimHeightM - oh) / dh * d
     if inside(top) {
       if let food, simd_distance(top, food.center) <= food.radiusM { return 0.35 }
       return inside(top, scale: wellRadiusM / radiusM) ? 0.78 : 0.93
     }
-    if outline != nil {
-      // Side wall: march down from the rim plane until the ray enters the dish or reaches the table.
-      let steps = 40
-      for i in 1...steps {
-        let h = rimHeightM * (1 - Double(i) / Double(steps))
-        if inside(o + (h - oh) / dh * d) { return 0.6 }
-      }
-    } else {
-      // Side wall: first hit of the cylinder below the rim.
-      let a = simd_dot(d, d), b = 2 * simd_dot(o, d), c = simd_dot(o, o) - radiusM * radiusM
-      let disc = b * b - 4 * a * c
-      if disc >= 0 {
-        let t = (-b - disc.squareRoot()) / (2 * a)
-        let h = oh + t * dh
-        if t > 0, h >= 0, h <= rimHeightM { return 0.6 }
-      }
+    // Side wall: first hit of the cylinder below the rim.
+    let a = simd_dot(d, d), b = 2 * simd_dot(o, d), c = simd_dot(o, o) - radiusM * radiusM
+    let disc = b * b - 4 * a * c
+    if disc >= 0 {
+      let t = (-b - disc.squareRoot()) / (2 * a)
+      let h = oh + t * dh
+      if t > 0, h >= 0, h <= rimHeightM { return 0.6 }
     }
-    let table = o + (0 - oh) / dh * d + center
+    return tableIntensity(o + (0 - oh) / dh * d + center)
+  }
+
+  func tableIntensity(_ table: SIMD2<Double>) -> Float {
     // Blocky texture: plenty of straight clutter edges at table height.
     let cell = SIMD2<Int>(Int((table.x / 0.017).rounded(.down)), Int((table.y / 0.023).rounded(.down)))
     var hash = UInt64(bitPattern: Int64(cell.x &* 73_856_093 ^ cell.y &* 19_349_663))
@@ -119,7 +132,12 @@ final class OrbitTests: XCTestCase {
       return abs(outline.radiusM(towardRad: a) - truth.radiusM(towardRad: a))
     }.max()!
     XCTAssertLessThan(worst, 0.005, "outline", file: file, line: line)
-    XCTAssertEqual(fit.rim.heightM, heightM, accuracy: 0.004, "height", file: file, line: line)
+    // Rim height all the way round (the base height and the rises trade off against each other).
+    for i in 0..<16 {
+      let angle = Double(i) * .pi / 8
+      XCTAssertEqual(fit.rim.heightM(towardRad: angle), heightM + truth.riseM(towardRad: angle), accuracy: 0.004,
+                     "height toward \(i * 360 / 16)°", file: file, line: line)
+    }
     XCTAssertLessThan(simd_distance(Synthetic.table.coordinates2D(fit.rim.centerWorld),
                                     Synthetic.table.coordinates2D(Synthetic.dishCenter)), 0.004, "center", file: file, line: line)
     XCTAssertEqual(fit.rim.radiusM, truth.circumscribedRadiusM, accuracy: 0.006, "circumscribed radius", file: file, line: line)
@@ -138,6 +156,21 @@ final class OrbitTests: XCTestCase {
     let rectangle = RimOutline(halfLengthM: 0.13, halfWidthM: 0.09, rotationRad: -30 * .pi / 180, exponent: 6)
     let plate = DishImageScene(radiusM: 0.13, rimHeightM: 0.02, wellRadiusM: 0.1, outline: rectangle)
     assertOutline(try fit(plate, seedOffset: SIMD3(-0.02, 0, 0.03)), rectangle, heightM: 0.02)
+  }
+
+  func testEdgeFitFindsNearlySquareRectangle() throws {
+    // Between the vote's length:width ratios; an earlier version put the long sides on the well.
+    let rectangle = RimOutline(halfLengthM: 0.12, halfWidthM: 0.10, rotationRad: 0.2, exponent: 8)
+    let plate = DishImageScene(radiusM: 0.12, rimHeightM: 0.015, wellRadiusM: 0.09, outline: rectangle)
+    assertOutline(try fit(plate, seedOffset: .zero), rectangle, heightM: 0.015)
+  }
+
+  func testEdgeFitFindsPlateWithRaisedSides() throws {
+    // Two sides curve up 2.5 cm above the ends. A level outline put those sides too far out.
+    let plate = RimOutline(halfLengthM: 0.12, halfWidthM: 0.10, rotationRad: -0.3, exponent: 8,
+                           riseAlongWidthM: 0.025, riseExponent: 3)
+    let scene = DishImageScene(radiusM: 0.12, rimHeightM: 0.015, wellRadiusM: 0.09, outline: plate)
+    assertOutline(try fit(scene, seedOffset: SIMD3(0.01, 0, 0.01)), plate, heightM: 0.015)
   }
 
   func testEdgeFitKeepsRoundPlatesRound() throws {
