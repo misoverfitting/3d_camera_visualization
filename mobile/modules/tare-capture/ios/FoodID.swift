@@ -47,6 +47,17 @@ struct FoodItem {
   var predicted: String?
 }
 
+/// Per-100 g values for item labels (Assets/nutrition_per100g.json, ml/foodclass/nutrition_table.py).
+enum FoodNutrition {
+  static let table: NutritionTable? = {
+    let bundle = Bundle.main.url(forResource: "TareCaptureAssets", withExtension: "bundle").flatMap(Bundle.init(url:)) ?? .main
+    return bundle.url(forResource: "nutrition_per100g", withExtension: "json")
+      .flatMap { try? Data(contentsOf: $0) }.flatMap { try? NutritionTable(json: $0) }
+  }()
+
+  static func per100g(_ label: String) -> Per100g? { table?.lookup(label) }
+}
+
 struct FoodState {
   enum Phase: String { case idle, working, done, failed }
   var phase = Phase.idle
@@ -88,6 +99,7 @@ struct FoodState {
       var row: [String: Any] = ["label": item.label, "category": item.category, "confidence": item.confidence,
        "color": Self.palette[item.colorIndex % Self.palette.count].1, "points": item.points.count,
        "alternatives": item.alternatives, "corrected": item.predicted != nil]
+      if let n = FoodNutrition.per100g(item.label) { row["per100g"] = n.json }
       if let m = item.measurement {
         row.merge(m.json) { $1 }
         if let grams = WholePieceDensity.grams(label: item.label, confidence: item.confidence, volumeM3: m.volumeM3) { row["grams"] = grams }
@@ -338,19 +350,29 @@ extension TareCaptureView {
         demo.node.addChildNode(node)
       }
       let centroid = item.points.map(\.positionWorld).reduce(.zero, +) / Double(item.points.count)
-      let text = SCNText(string: item.label, extrusionDepth: 0)
-      text.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-      text.flatness = 0.2
-      text.materials = [demoMaterial(color)]
-      let label = SCNNode(geometry: text)
-      let (minBound, maxBound) = label.boundingBox
-      label.pivot = SCNMatrix4MakeTranslation((minBound.x + maxBound.x) / 2, minBound.y, 0)
-      label.scale = SCNVector3(0.0015, 0.0015, 0.0015)  // 10 pt glyphs ≈ 1.5 cm tall.
-      label.simdPosition = SIMD3<Float>(centroid + (demo.heightOffsetM + 0.03) * table.normalWorld)
+      // The name, and under it the per-100 g marker ("165–328 kcal per 100 g" / "10 g fat, 24 g protein").
+      let marker = SCNNode()
+      func line(_ string: String, size: CGFloat, weight: UIFont.Weight, y: Float) {
+        let text = SCNText(string: string, extrusionDepth: 0)
+        text.font = UIFont.systemFont(ofSize: size, weight: weight)
+        text.flatness = 0.2
+        text.materials = [demoMaterial(color)]
+        let node = SCNNode(geometry: text)
+        let (minBound, maxBound) = node.boundingBox
+        node.pivot = SCNMatrix4MakeTranslation((minBound.x + maxBound.x) / 2, minBound.y, 0)
+        node.position = SCNVector3(0, y, 0)
+        marker.addChildNode(node)
+      }
+      line(item.label, size: 10, weight: .bold, y: 0)
+      if let n = FoodNutrition.per100g(item.label) {
+        for (k, text) in n.markerLines.enumerated() { line(text, size: 5.5, weight: .semibold, y: -8 - 7 * Float(k)) }
+      }
+      marker.scale = SCNVector3(0.0015, 0.0015, 0.0015)  // 10 pt glyphs ≈ 1.5 cm tall.
+      marker.simdPosition = SIMD3<Float>(centroid + (demo.heightOffsetM + 0.04) * table.normalWorld)
       let billboard = SCNBillboardConstraint()
       billboard.freeAxes = .Y
-      label.constraints = [billboard]
-      demo.node.addChildNode(label)
+      marker.constraints = [billboard]
+      demo.node.addChildNode(marker)
     }
   }
 }

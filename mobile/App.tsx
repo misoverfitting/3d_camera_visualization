@@ -9,7 +9,8 @@ import { brand, Button, TareLogo } from './Brand';
 type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number } };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
-type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number };
+type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number; per100g?: Per100g };
+type Per100g = { kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; text: string; proxy?: boolean; assumedRange?: boolean };
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
 type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; onStatus: (event: { nativeEvent: Status }) => void };
 const CaptureView = requireNativeViewManager<CaptureProps>('TareCapture');
@@ -171,12 +172,17 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     </View> : null}
     {details && food?.phase === 'done' && food.model ? <Text style={styles.small}>{food.model}{food.saved ? ` · saved scan ${food.saved}` : ''}</Text> : null}
     {food?.phase === 'failed' ? <Text style={styles.error}>{food.error}</Text> : null}
+    {food?.phase === 'done' && food.items.some(item => item.per100g) ? <View style={styles.notice}>
+      <Text style={styles.noticeTitle}>Nutrition per 100 g</Text>
+      <Text style={styles.copy}>We don't know yet exactly how many grams are on the plate, so we can't give the calories for the whole dish. Each food shows what 100 g of it contains. Once you've eaten, the scale weighs what's left and you get the actual amount you ate.</Text>
+    </View> : null}
     {food?.phase === 'done' && food.items.length ? <Text style={styles.small}>Wrong? Tap the right name, or Other… to type it. Your fixes are saved with the scan.</Text> : null}
     {food?.items.map((item, i) => <View key={`${i}-${item.label}`} style={styles.itemRow}>
       <View style={[styles.legend, { borderBottomWidth: 0 }]}>
         <View style={[styles.swatch, { backgroundColor: item.color }]} />
         <Text style={styles.copy}>{item.label}{item.corrected ? ' (your correction)' : ` · ${item.category}${item.confidence < 0.6 ? ` · unsure (${Math.round(item.confidence * 100)}%)` : ''}`}</Text>
       </View>
+      {item.per100g ? <Text style={styles.copy}>{item.per100g.text}{item.per100g.proxy ? ' (closest match)' : ''}</Text> : null}
       {item.areaCm2 != null ? <Text style={styles.small}>{sizeText(item)}</Text> : null}
       {item.corrected ? null : <Chips options={item.alternatives ?? []} onPick={label => correct(i, label)} onRemove={() => correct(i, null)} />}
     </View>)}
@@ -217,6 +223,8 @@ const styles = StyleSheet.create({
   error: { paddingVertical: 8, color: brand.danger, fontFamily: brand.sans, fontSize: 14, lineHeight: 20 },
   legend: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderColor: brand.line },
   swatch: { width: 7, height: 7 },
+  notice: { marginVertical: 8, padding: 12, borderLeftWidth: 2, borderColor: brand.accent, backgroundColor: brand.panel },
+  noticeTitle: { fontFamily: brand.sans, fontSize: 15, color: brand.ink },
   itemRow: { paddingBottom: 6, borderBottomWidth: 1, borderColor: brand.line },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4 },
   chip: { minHeight: 32, paddingHorizontal: 10, justifyContent: 'center', borderWidth: 1, borderColor: brand.line, backgroundColor: brand.panel },

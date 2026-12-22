@@ -61,6 +61,7 @@ enum FoodScanLog {
       json["items"] = scan.items.enumerated().map { i, item -> [String: Any] in
         var row: [String: Any] = ["index": i, "label": item.label, "category": item.category, "confidence": item.confidence,
                                   "points": item.points.count, "regions": item.regions, "top": ranked(item.topK)]
+        if let n = FoodNutrition.per100g(item.label) { row["per100g"] = n.json }
         if let m = item.measurement {
           row.merge(m.json) { $1 }
           if let grams = WholePieceDensity.grams(label: item.label, confidence: item.confidence, volumeM3: m.volumeM3) { row["grams"] = grams }
