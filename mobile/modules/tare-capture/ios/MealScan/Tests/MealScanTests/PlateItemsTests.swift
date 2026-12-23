@@ -78,4 +78,39 @@ final class PlateItemsTests: XCTestCase {
     let p = SIMD2(0.3, 0.7)
     XCTAssertLessThan(simd_distance(crop.normalized(sensorPixel: crop.sensorPixel(normalized: p)), p), 1e-12)
   }
+
+  func testRegionsFromSegmenterLabels() {
+    let w = 100, h = 100
+    var labels = [Int](repeating: 0, count: w * h)
+    for y in 20..<50 { for x in 20..<50 { labels[y * w + x] = 5 } }           // Square of class 5...
+    for y in 30..<33 { for x in 30..<33 { labels[y * w + x] = 7 } }           // ...with a misread speck.
+    for y in 0..<h { for x in 0..<w where pow(Double(x - 70), 2) + pow(Double(y - 70), 2) < 225 { labels[y * w + x] = 9 } }
+    for y in 0..<5 { for x in 0..<5 { labels[y * w + x] = 3 } }               // Outside the interior.
+    let interior = (0..<(w * h)).map { i in pow(Double(i % w - 50), 2) + pow(Double(i / w - 50), 2) < 46 * 46 }
+    let regions = PlateItems.regions(labels: labels, widthPx: w, heightPx: h, interior: interior)
+    XCTAssertEqual(regions.map(\.classIndex), [5, 9])
+    XCTAssertEqual(regions[0].areaPx, 900, accuracy: 20)
+    for region in regions {
+      XCTAssertFalse(region.points.isEmpty)
+      for p in region.points { XCTAssertTrue(region.mask[Int(p.y * Double(h)) * w + Int(p.x * Double(w))]) }
+    }
+  }
+
+  func testRegionsFollowFoodPastTheInterior() {
+    // Interior: disc of radius 30 at (50, 50); reach: radius 45.
+    let w = 100, h = 100
+    func disc(_ r: Double) -> [Bool] { (0..<(w * h)).map { i in pow(Double(i % w - 50), 2) + pow(Double(i / w - 50), 2) < r * r } }
+    let interior = disc(30), reach = disc(45)
+    var labels = [Int](repeating: 0, count: w * h)
+    for y in 40..<60 { for x in 60..<92 { labels[y * w + x] = 5 } }   // Pierogi over the rim: x 60...91.
+    for y in 6..<14 { for x in 44..<56 { labels[y * w + x] = 9 } }    // Neighbor's food: inside reach, not connected.
+    for y in 40..<60 { for x in 0..<4 { labels[y * w + x] = 3 } }     // Beyond reach.
+    let without = PlateItems.regions(labels: labels, widthPx: w, heightPx: h, interior: interior)
+    let with = PlateItems.regions(labels: labels, widthPx: w, heightPx: h, interior: interior, reach: reach)
+    XCTAssertEqual(without.map(\.classIndex), [5])
+    XCTAssertEqual(with.map(\.classIndex), [5])
+    XCTAssertLessThan(without[0].box.z, 0.81)       // Cut at the interior edge (x = 80).
+    XCTAssertGreaterThan(with[0].box.z, 0.9)        // Followed to its end (x = 92, inside reach 95).
+    XCTAssertGreaterThan(with[0].areaPx, without[0].areaPx + 150)
+  }
 }

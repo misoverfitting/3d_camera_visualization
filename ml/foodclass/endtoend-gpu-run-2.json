@@ -1,0 +1,19 @@
+Downloading: "https://download.pytorch.org/models/mobilenet_v3_large-8738ca79.pth" to /root/.cache/torch/hub/checkpoints/mobilenet_v3_large-8738ca79.pth
+{
+ "items": 7462,
+ "segmenterFound": 0.6730099169123559,
+ "classifiers": {
+  "v1": {
+   "endToEnd": 0.48887697668185476,
+   "namedWhenFound": 0.7264038231780168,
+   "noisyMaskTop1": 0.630528008576789,
+   "cleanMaskTop1": 0.6943178772447065
+  },
+  "effv2r2": {
+   "endToEnd": 0.5188957384079336,
+   "namedWhenFound": 0.7710075667064914,
+   "noisyMaskTop1": 0.7138836772983115,
+   "cleanMaskTop1": 0.726078799249531
+  }
+ }
+}

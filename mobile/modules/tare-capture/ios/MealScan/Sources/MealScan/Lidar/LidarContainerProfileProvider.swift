@@ -14,17 +14,23 @@ public struct LidarContainerProfileProvider: ContainerProfileProvider {
   public func profile(for container: ContainerGeometry, keyframes: [Keyframe]) -> ContainerProfile? {
     let table = container.tablePlane, rim = container.rim
     let center = table.coordinates2D(rim.centerWorld)
-    // Stay inside the rim lip so the rim's own top does not enter the outer bin.
-    let maxRadiusM = rim.radiusM - config.rimAnnulusM
+    // Stay inside the rim lip so the rim's own top does not enter the outer bin. Bins are
+    // fractions of the way from the center to the outline, so non-round dishes work too;
+    // their profile radii are reported on the circle of the same area.
+    let shape = rim.shape
+    let maxRadiusM = (rim.isRound ? rim.radiusM : (shape.areaM2 / .pi).squareRoot()) - config.rimAnnulusM
     guard maxRadiusM > 0 else { return nil }
     let binWidthM = maxRadiusM / Double(config.profileBins)
     var bins = [[Double]](repeating: [], count: config.profileBins)
     for keyframe in keyframes {
       guard let depth = keyframe.depth else { continue }
       for p in depth.pointsWorld(minConfidence: config.minConfidence) {
-        let radiusM = simd_distance(table.coordinates2D(p), center)
-        guard radiusM < maxRadiusM else { continue }
-        bins[min(config.profileBins - 1, Int(radiusM / binWidthM))].append(table.signedDistanceM(p))
+        let offset = table.coordinates2D(p) - center
+        let limitM = rim.reachM(towardRad: atan2(offset.y, offset.x)) - config.rimAnnulusM
+        guard limitM > 0 else { continue }
+        let fraction = simd_length(offset) / limitM
+        guard fraction < 1 else { continue }
+        bins[min(config.profileBins - 1, Int(fraction * Double(config.profileBins)))].append(table.signedDistanceM(p))
       }
     }
     let samples: [ContainerProfile.Sample] = bins.enumerated().compactMap { index, heightsM in

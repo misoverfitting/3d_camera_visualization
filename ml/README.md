@@ -167,3 +167,31 @@ Then rebuild the app. The model goes into the app bundle through the pod's `Tare
 Labels from the two datasets are merged by name (`foodclass/labels.py`). Each label also gets the app's coarse category from keyword rules.
 
 `data/foodclass/metrics.json` records validation top-1 and top-5 per source after every epoch. Validation on FoodSeg103 crops is the number that matters for the app, because it uses the same kind of item crop. Food-101 validation uses whole-dish photos.
+
+# Field scans and item fusion (`foodclass.field_eval`, `foodclass.fusion`)
+
+**Field scans.** Real phone scans live in `data/field-scans/<person>/...` (gitignored). Pull them from a phone with `xcrun devicectl device copy from --domain-type appDataContainer --domain-identifier com.tare.capture.dev --source Documents/FoodScans`. Put a `labels.json` in a scan folder once you know what was on the plate. The format is in the `field_eval.py` docstring; `accept` lists the classifier labels that count as right.
+
+```bash
+python -m foodclass.field_eval                    # shipped vs replayed vs fused, per region
+```
+
+**Item fusion.** The app names each item from three things:
+- the classifier's crop;
+- the segmenter's class probabilities over the item;
+- a dish prior: `dish_items.json`, hand-written usual items per Food-101 dish, weighted by the dish head.
+
+Weights are tuned on FoodSeg103 val:
+
+```bash
+python -m foodclass.endtoend --seg data/gpu-run-1/checkpoint.pt --cls effv2=data/gpu-run-2/foodclass-effv2.pt \
+    --dump data/gpu-run-2/fusion-dump.npz
+python -m foodclass.fusion tune data/gpu-run-2/fusion-dump.npz
+```
+
+Results on 5,023 found FoodSeg103 val items, with the shipped settings alpha 1, beta 0.3:
+- Item naming went from 77.0% to 78.1%. 128 items were fixed and 73 broken.
+- The segmenter term gives almost all of the gain.
+- The dish prior is neutral on FoodSeg103, whose photos are mostly not Food-101 dishes. It is there for restaurant plates; judge it with `field_eval` as labeled scans come in.
+
+If you change `dish_items.json`, copy it to `mobile/modules/tare-capture/ios/Assets/`. If you change the weights, update `LocalFoodClassifier.fusionAlpha` and `fusionBeta`.

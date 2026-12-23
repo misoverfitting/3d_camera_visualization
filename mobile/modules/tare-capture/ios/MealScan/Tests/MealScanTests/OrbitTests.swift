@@ -10,16 +10,42 @@ struct DishImageScene {
   var rimHeightM: Double
   var wellRadiusM: Double
   var food: (center: SIMD2<Double>, radiusM: Double)? = nil
+  /// A non-round dish: this outline replaces the circle of `radiusM`, and the well is the
+  /// outline scaled by wellRadiusM / radiusM.
+  var outline: RimOutline? = nil
+
+  func inside(_ p: SIMD2<Double>, scale: Double = 1) -> Bool {
+    simd_length(p) <= scale * (outline?.radiusM(towardRad: atan2(p.y, p.x)) ?? radiusM)
+  }
 
   func intensity(_ ray: Ray, frame: PlaneFrame, center: SIMD2<Double>) -> Float {
     let o = frame.coordinates(ray.originWorld) - center, oh = frame.height(ray.originWorld)
     let d = SIMD2(simd_dot(ray.directionWorld, frame.x), simd_dot(ray.directionWorld, frame.z))
     let dh = simd_dot(ray.directionWorld, frame.normal)
     guard dh < 0 else { return 0.5 }
+    if let outline {
+      // March down from above the highest rim. The dish's top surface rises like its rim
+      // (RimOutline.riseM), so curved-up sides stand above the ends; below it is side wall.
+      let stepM = 0.0005, topM = rimHeightM + outline.maxRiseM + 0.001
+      var h = topM
+      while h > 0 {
+        let q = o + (h - oh) / dh * d
+        if inside(q) {
+          let surfaceM = rimHeightM + outline.riseM(atOffset: q)
+          if h <= surfaceM {
+            guard surfaceM - h < 2 * stepM else { return 0.6 }
+            if let food, simd_distance(q, food.center) <= food.radiusM { return 0.35 }
+            return inside(q, scale: wellRadiusM / radiusM) ? 0.78 : 0.93
+          }
+        }
+        h -= stepM
+      }
+      return tableIntensity(o + (0 - oh) / dh * d + center)
+    }
     let top = o + (rimHeightM - oh) / dh * d
-    if simd_length(top) <= radiusM {
+    if inside(top) {
       if let food, simd_distance(top, food.center) <= food.radiusM { return 0.35 }
-      return simd_length(top) <= wellRadiusM ? 0.78 : 0.93
+      return inside(top, scale: wellRadiusM / radiusM) ? 0.78 : 0.93
     }
     // Side wall: first hit of the cylinder below the rim.
     let a = simd_dot(d, d), b = 2 * simd_dot(o, d), c = simd_dot(o, o) - radiusM * radiusM
@@ -29,7 +55,10 @@ struct DishImageScene {
       let h = oh + t * dh
       if t > 0, h >= 0, h <= rimHeightM { return 0.6 }
     }
-    let table = o + (0 - oh) / dh * d + center
+    return tableIntensity(o + (0 - oh) / dh * d + center)
+  }
+
+  func tableIntensity(_ table: SIMD2<Double>) -> Float {
     // Blocky texture: plenty of straight clutter edges at table height.
     let cell = SIMD2<Int>(Int((table.x / 0.017).rounded(.down)), Int((table.y / 0.023).rounded(.down)))
     var hash = UInt64(bitPattern: Int64(cell.x &* 73_856_093 ^ cell.y &* 19_349_663))
@@ -92,6 +121,63 @@ final class OrbitTests: XCTestCase {
     XCTAssertGreaterThan(fit.edgeSupport, 0.3)
   }
 
+  func assertOutline(_ fit: EdgeRimFit, _ truth: RimOutline, heightM: Double,
+                     file: StaticString = #filePath, line: UInt = #line) {
+    guard let outline = fit.rim.outline else { return XCTFail("expected a non-round outline", file: file, line: line) }
+    XCTAssertEqual(outline.halfLengthM, truth.halfLengthM, accuracy: 0.004, "half-length", file: file, line: line)
+    XCTAssertEqual(outline.halfWidthM, truth.halfWidthM, accuracy: 0.004, "half-width", file: file, line: line)
+    // Compare outlines, not parameters: a square's rotation repeats every quarter turn.
+    let worst = (0..<72).map { i -> Double in
+      let a = Double(i) * .pi / 36
+      return abs(outline.radiusM(towardRad: a) - truth.radiusM(towardRad: a))
+    }.max()!
+    XCTAssertLessThan(worst, 0.005, "outline", file: file, line: line)
+    // Rim height all the way round (the base height and the rises trade off against each other).
+    for i in 0..<16 {
+      let angle = Double(i) * .pi / 8
+      XCTAssertEqual(fit.rim.heightM(towardRad: angle), heightM + truth.riseM(towardRad: angle), accuracy: 0.004,
+                     "height toward \(i * 360 / 16)°", file: file, line: line)
+    }
+    XCTAssertLessThan(simd_distance(Synthetic.table.coordinates2D(fit.rim.centerWorld),
+                                    Synthetic.table.coordinates2D(Synthetic.dishCenter)), 0.004, "center", file: file, line: line)
+    XCTAssertEqual(fit.rim.radiusM, truth.circumscribedRadiusM, accuracy: 0.006, "circumscribed radius", file: file, line: line)
+  }
+
+  func testEdgeFitFindsSquarePlate() throws {
+    let square = RimOutline(halfLengthM: 0.11, halfWidthM: 0.11, rotationRad: 20 * .pi / 180, exponent: 8)
+    let plate = DishImageScene(radiusM: 0.11, rimHeightM: 0.025, wellRadiusM: 0.08,
+                               food: (SIMD2(0.02, -0.01), 0.04), outline: square)
+    let fit = try fit(plate, seedOffset: SIMD3(0.03, 0, -0.02))
+    assertOutline(fit, square, heightM: 0.025)
+    XCTAssertGreaterThan(fit.edgeSupport, 0.3)
+  }
+
+  func testEdgeFitFindsRectangularPlate() throws {
+    let rectangle = RimOutline(halfLengthM: 0.13, halfWidthM: 0.09, rotationRad: -30 * .pi / 180, exponent: 6)
+    let plate = DishImageScene(radiusM: 0.13, rimHeightM: 0.02, wellRadiusM: 0.1, outline: rectangle)
+    assertOutline(try fit(plate, seedOffset: SIMD3(-0.02, 0, 0.03)), rectangle, heightM: 0.02)
+  }
+
+  func testEdgeFitFindsNearlySquareRectangle() throws {
+    // Between the vote's length:width ratios; an earlier version put the long sides on the well.
+    let rectangle = RimOutline(halfLengthM: 0.12, halfWidthM: 0.10, rotationRad: 0.2, exponent: 8)
+    let plate = DishImageScene(radiusM: 0.12, rimHeightM: 0.015, wellRadiusM: 0.09, outline: rectangle)
+    assertOutline(try fit(plate, seedOffset: .zero), rectangle, heightM: 0.015)
+  }
+
+  func testEdgeFitFindsPlateWithRaisedSides() throws {
+    // Two sides curve up 2.5 cm above the ends. A level outline put those sides too far out.
+    let plate = RimOutline(halfLengthM: 0.12, halfWidthM: 0.10, rotationRad: -0.3, exponent: 8,
+                           riseAlongWidthM: 0.025, riseExponent: 3)
+    let scene = DishImageScene(radiusM: 0.12, rimHeightM: 0.015, wellRadiusM: 0.09, outline: plate)
+    assertOutline(try fit(scene, seedOffset: SIMD3(0.01, 0, 0.01)), plate, heightM: 0.015)
+  }
+
+  func testEdgeFitKeepsRoundPlatesRound() throws {
+    let plate = DishImageScene(radiusM: 0.13, rimHeightM: 0.02, wellRadiusM: 0.09, food: (SIMD2(0.02, -0.01), 0.045))
+    XCTAssertNil(try fit(plate, seedOffset: SIMD3(0.03, 0, -0.02)).rim.outline)
+  }
+
   func testEdgeFitMeasuresDeepBowlHeight() throws {
     let bowl = DishImageScene(radiusM: 0.08, rimHeightM: 0.06, wellRadiusM: 0.07)
     assertRim(try fit(bowl, seedOffset: SIMD3(-0.02, 0, 0.02)), radiusM: 0.08, heightM: 0.06)
@@ -101,6 +187,16 @@ final class OrbitTests: XCTestCase {
     let views = Self.orbit().prefix(2).map { EdgeView(keyframe: $0, image: GrayImage(widthPx: 480, heightPx: 360, pixels: .init(repeating: 0, count: 480 * 360))) }
     guard case .failure(.insufficientViews) = EdgeRimFitter().fit(Array(views), tablePlane: Synthetic.table, seedWorld: Synthetic.dishCenter) else {
       return XCTFail("expected insufficientViews")
+    }
+  }
+
+  func testEdgeFitRejectsVerticalOnlyCameraTravelBeforeEstimatingHeight() {
+    let views = (0..<4).map { i in
+      let frame = Synthetic.keyframe(id: i, offset: SIMD3(0.02, 0, 0.03), heightM: 0.3 + Double(i) * 0.05, intrinsics: Self.small)
+      return EdgeView(keyframe: frame, image: GrayImage(widthPx: 480, heightPx: 360, pixels: .init(repeating: 0, count: 480 * 360)))
+    }
+    guard case .failure(.insufficientBaseline) = EdgeRimFitter().fit(views, tablePlane: Synthetic.table, seedWorld: Synthetic.dishCenter) else {
+      return XCTFail("An orbit needs horizontal travel before reporting a rim height")
     }
   }
 
@@ -116,6 +212,79 @@ final class OrbitTests: XCTestCase {
     let away = Keyframe(id: 99, timestampS: 0, intrinsics: Self.small, worldFromCamera: Synthetic.pose(
       eye: Synthetic.dishCenter + SIMD3(0, 0.4, 0.2), target: Synthetic.dishCenter + SIMD3(0, 0.4, 1)))
     XCTAssertEqual(selector.consider(away, angularSpeedDegS: 0, speedMS: 0), .outOfFrame)
+  }
+
+  private func orbitView(azimuth: Double, elevation: Double, id: Int = 0) -> Keyframe {
+    let a = azimuth * .pi / 180, e = elevation * .pi / 180
+    let offset = 0.4 * SIMD3(cos(e) * cos(a), sin(e), cos(e) * sin(a))
+    return Keyframe(id: id, timestampS: Double(id), intrinsics: Self.small,
+                    worldFromCamera: Synthetic.pose(eye: Synthetic.dishCenter + offset, target: Synthetic.dishCenter))
+  }
+
+  func testLocalSweepsCannotSpendBudgetOnOccupiedCells() {
+    var selector = OrbitSelector(targetWorld: Synthetic.dishCenter, tablePlane: Synthetic.table)
+    XCTAssertNil(selector.consider(orbitView(azimuth: 5, elevation: 20), angularSpeedDegS: 0, speedMS: 0))
+    // More than 8 degrees away, but still the same cell.
+    var refresh = selector
+    XCTAssertNil(refresh.consider(orbitView(azimuth: 20, elevation: 20), angularSpeedDegS: 0, speedMS: 0))
+    XCTAssertEqual(refresh.replacementIndex, 0)
+    XCTAssertEqual(refresh.coverage, selector.coverage)
+    XCTAssertEqual(refresh.directions.count, 1)
+    // Discard a refresh when its image is not sharper, as the capture layer does.
+    XCTAssertEqual(selector.directions.count, 1)
+    for _ in 0..<40 {
+      refresh = selector
+      _ = refresh.consider(orbitView(azimuth: 20, elevation: 30), angularSpeedDegS: 0, speedMS: 0)
+    }
+    XCTAssertEqual(selector.directions.count, 1)
+    XCTAssertNil(selector.consider(orbitView(azimuth: 50, elevation: 30), angularSpeedDegS: 0, speedMS: 0))
+  }
+
+  func testHighOrbitNeedsLowerViewsToComplete() {
+    var selector = OrbitSelector(targetWorld: Synthetic.dishCenter, tablePlane: Synthetic.table)
+    for i in 0..<12 {
+      XCTAssertNil(selector.consider(orbitView(azimuth: Double(i) * 30 + 15, elevation: 60), angularSpeedDegS: 0, speedMS: 0))
+    }
+    XCTAssertEqual(selector.coverage, 0.5, accuracy: 1e-9)
+    XCTAssertEqual(selector.coveredCellsByBand, [0, 12])
+    XCTAssertFalse(selector.hasEnoughViews)
+    for i in 0..<4 {
+      XCTAssertNil(selector.consider(orbitView(azimuth: Double(i) * 30 + 15, elevation: 30), angularSpeedDegS: 0, speedMS: 0))
+    }
+    XCTAssertTrue(selector.hasEnoughViews)
+  }
+
+  func testCrossingBandBoundaryStillRequiresAngularSeparation() {
+    var selector = OrbitSelector(targetWorld: Synthetic.dishCenter, tablePlane: Synthetic.table)
+    XCTAssertNil(selector.consider(orbitView(azimuth: 15, elevation: 44), angularSpeedDegS: 0, speedMS: 0))
+    XCTAssertEqual(selector.consider(orbitView(azimuth: 15, elevation: 46), angularSpeedDegS: 0, speedMS: 0), .redundant)
+    XCTAssertNil(selector.consider(orbitView(azimuth: 15, elevation: 60), angularSpeedDegS: 0, speedMS: 0))
+    XCTAssertEqual(selector.coveredCellsByBand, [1, 1])
+  }
+
+  func testCapacityIsReportedEvenForRedundantOrMovingPose() {
+    var config = PipelineConfig.Orbit()
+    config.maxKeyframes = 1
+    var selector = OrbitSelector(targetWorld: Synthetic.dishCenter, tablePlane: Synthetic.table, config: config)
+    let view = orbitView(azimuth: 15, elevation: 30)
+    XCTAssertNil(selector.consider(view, angularSpeedDegS: 0, speedMS: 0))
+    XCTAssertTrue(selector.isFull)
+    XCTAssertEqual(selector.consider(view, angularSpeedDegS: 90, speedMS: 1), .full)
+  }
+
+  func testDiscardedImageReservationDoesNotConsumeCoverage() {
+    var committed = OrbitSelector(targetWorld: Synthetic.dishCenter, tablePlane: Synthetic.table)
+    let view = orbitView(azimuth: 15, elevation: 30)
+    var tentative = committed
+    XCTAssertNil(tentative.consider(view, angularSpeedDegS: 0, speedMS: 0))
+    // The image failed: leave committed untouched. The same candidate remains eligible.
+    XCTAssertEqual(committed.coverage, 0)
+    XCTAssertTrue(committed.directions.isEmpty)
+    tentative = committed
+    XCTAssertNil(tentative.consider(view, angularSpeedDegS: 0, speedMS: 0))
+    committed = tentative  // Successful image build.
+    XCTAssertEqual(committed.coverage, 1.0 / 24, accuracy: 1e-9)
+    XCTAssertEqual(committed.directions.count, 1)
   }
 
   func testProbeSpotsSitInsideRimOnTheSurface() {
@@ -141,5 +310,38 @@ final class OrbitTests: XCTestCase {
     }
     // With no points at all, the fallback plate-floor height is used.
     XCTAssertEqual(ProbeRing.spots(rim: rim, tablePlane: Synthetic.table).map(\.surfaceHeightM), Array(repeating: 0.008, count: 8))
+  }
+
+  func testRimOutlineGeometry() {
+    let circle = RimOutline.circle(radiusM: 0.1)
+    XCTAssertEqual(circle.radiusM(towardRad: 0.7), 0.1, accuracy: 1e-12)
+    XCTAssertEqual(circle.areaM2, .pi * 0.01, accuracy: 1e-12)
+    XCTAssertTrue(circle.isRound)
+    let square = RimOutline(halfLengthM: 0.1, halfWidthM: 0.1, rotationRad: 0, exponent: 40)
+    XCTAssertEqual(square.radiusM(towardRad: 0), 0.1, accuracy: 1e-12)
+    XCTAssertEqual(square.radiusM(towardRad: .pi / 4), 0.1 * 2.0.squareRoot() * pow(2, -1.0 / 40), accuracy: 1e-9)
+    XCTAssertEqual(square.areaM2, 0.04, accuracy: 0.0005)
+    XCTAssertFalse(square.isRound)
+    // Very large exponents must not underflow to zero or infinity.
+    XCTAssertEqual(RimOutline(halfLengthM: 0.1, halfWidthM: 0.05, rotationRad: 0, exponent: 400).radiusM(towardRad: .pi / 2), 0.05, accuracy: 1e-9)
+  }
+
+  func testProbeSpotsFollowASquareRim() {
+    let square = RimOutline(halfLengthM: 0.1, halfWidthM: 0.1, rotationRad: 0.3, exponent: 8)
+    let rim = RimEstimate(centerWorld: Synthetic.dishCenter + SIMD3(0, 0.02, 0), radiusM: square.circumscribedRadiusM, heightM: 0.02,
+                          radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0,
+                          method: .orbitEdges, viewCount: 12, confidence: 1, outline: square)
+    let center = Synthetic.table.coordinates2D(Synthetic.dishCenter)
+    let spots = ProbeRing.spots(rim: rim, tablePlane: Synthetic.table)
+    XCTAssertEqual(spots.count, 8)
+    for spot in spots {
+      let offset = Synthetic.table.coordinates2D(spot.positionWorld) - center
+      let reach = square.radiusM(towardRad: atan2(offset.y, offset.x))
+      XCTAssertEqual(simd_length(offset), reach - 0.0254, accuracy: 1e-9)
+      XCTAssertTrue(rim.contains(offset: offset))
+    }
+    // A point just past a side is outside, though well within the circumscribed radius.
+    XCTAssertFalse(rim.contains(offset: 0.105 * SIMD2(cos(0.3), sin(0.3))))
+    XCTAssertTrue(rim.contains(offset: 0.095 * SIMD2(cos(0.3), sin(0.3))))
   }
 }

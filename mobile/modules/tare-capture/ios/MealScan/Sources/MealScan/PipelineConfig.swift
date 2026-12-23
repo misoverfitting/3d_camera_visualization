@@ -72,6 +72,10 @@ public struct PipelineConfig: Sendable {
     public var maxDistanceM = 1.0
     /// The dish must project inside this centered fraction of the image. Source: initial guess.
     public var maxCenterOffsetFraction = 0.8
+    /// Completion targets. Source: initial guess; validate against physical-device rim fits.
+    public var targetCoverage = 0.6
+    public var minCellsPerBand = 4
+    public var minRimSupport = 0.3
     /// Coverage grid over the hemisphere: azimuth bins x elevation bands (degrees). Source: initial guess.
     public var azimuthBins = 12
     public var elevationBandsDeg: [Double] = [15, 45, 90]
@@ -82,6 +86,9 @@ public struct PipelineConfig: Sendable {
   /// Automatic rim fitting from image edges across an orbit. Stands in for the learned
   /// RimDetector (§6.4) and, like the triangulator, never reads depth.
   public struct EdgeRim: Sendable {
+    /// Minimum in-plane camera travel before estimating rim height. Source: initial
+    /// conservative gate against high/radius ambiguity; validate on phone captures.
+    public var minBaselineM = 0.08
     /// Center search half-width around the seed (a tap on the dish). Source: initial guess.
     public var centerSearchM = 0.06
     /// Rim radius range: saucer to large platter. Source: initial guess.
@@ -107,6 +114,42 @@ public struct PipelineConfig: Sendable {
     public var refineWindowM = 0.01
     /// Min views for a fit. Source: initial guess.
     public var minViews = 4
+    /// Also fit non-round outlines (square, rectangular and oval dishes) as superellipses.
+    /// Source: a square plate with upturned sides failed the circle fit (field, 2026-12-18).
+    public var fitNonRound = true
+    /// The non-round outline replaces the circle only when its edge support is higher by
+    /// this much, so round plates keep the circle. Source: initial guess.
+    public var nonRoundSupportMargin = 0.04
+    /// Coarse outline search: center step, half-length step, rotation step, the length:width
+    /// ratios tried (1 = square), and the corner exponent tried. Refinement frees all of them.
+    /// Source: initial guess, sized to keep the search near the circle vote's cost.
+    public var outlineCenterStepM = 0.01
+    public var outlineSizeStepM = 0.006
+    public var outlineRotationStepRad = 10 * Double.pi / 180
+    public var outlineAspects = [1.0, 0.8, 0.6]
+    public var outlineCoarseExponent = 6.0
+    /// Vote peaks (over size) refined against the images, and the weakest peak score kept,
+    /// as a fraction of the best. Source: initial guess.
+    public var outlineCandidates = 3
+    public var outlineCandidateScoreFraction = 0.4
+    /// The rim is the largest refined outline whose edge support is at least this fraction
+    /// of the best one's. Source: initial guess.
+    public var outlineOutermostSupportFraction = 0.85
+    /// Side scan: how far each half-size may move from the vote, and the largest rise of
+    /// raised sides above the ends. Source: initial guess (curved-up sides of a few cm).
+    public var outlineSideScanM = 0.03
+    public var outlineMaxRiseM = 0.04
+    /// In a side scan, the outermost size whose support is at least this fraction of the
+    /// scan's best wins. Tighter than between candidates: a looser one lets a side drift
+    /// outward with a compensating rise. Source: synthetic plates, 2026-12-18.
+    public var outlineSideScanSupportFraction = 0.93
+    /// Outline samples per template in the coarse vote. Source: initial guess.
+    public var outlineSamples = 40
+    /// Distance inside and outside the outline sampled for its ridge score. Source: initial guess.
+    public var outlineRidgeOffsetM = 0.008
+    /// Extra [1 2 1] blur passes on the coarse outline histogram, so a coarse grid still
+    /// lands on the thin rim line. Source: initial guess.
+    public var outlineSmoothingPasses = 2
 
     public init() {}
   }

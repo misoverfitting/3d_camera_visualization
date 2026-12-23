@@ -5,14 +5,30 @@ import SceneKit
 import simd
 
 // Food identification for the plate demo: the most overhead orbit photo, cropped to
-// the plate, goes to the backend (server/app/food_vision.py), which asks Claude for
-// each item's label and 2-3 points inside it. Points are lifted onto the plate with
+// the plate, is labeled on the phone (LocalFoodID.swift, logged by FoodScanLog.swift) or,
+// legacy, by the backend (server/app/food_vision.py), which asks Claude for each item's
+// label and 2-3 points inside it. Points are lifted onto the plate with
 // LiDAR depth when available (else the plate surface plane) and drawn in the item's color.
 
 struct FoodPhoto {
   var keyframe: Keyframe  // Full-resolution intrinsics, with depth when the session has it.
   var jpeg: Data
   var tiltDeg: Double
+  var quality = FrameQuality.Measure(sharpness: 0, meanLuma: 0)
+  /// ARKit's ambient light estimate (lumens, about 1000 in a well-lit room) and exposure.
+  var ambientLumens: Double?
+  var exposureS: Double?
+  var score: Double { FrameQuality.score(sharpness: quality.sharpness, tiltDeg: tiltDeg) }
+  var blurry: Bool { quality.sharpness < FrameQuality.blurrySharpness }
+  var dim: Bool { quality.meanLuma < FrameQuality.dimLuma || (ambientLumens ?? .infinity) < FrameQuality.dimAmbientLumens }
+
+  var json: [String: Any] {
+    var out: [String: Any] = ["tiltDeg": tiltDeg, "sharpness": quality.sharpness, "meanLuma": quality.meanLuma,
+                              "blurry": blurry, "dim": dim]
+    if let ambientLumens { out["ambientLumens"] = ambientLumens }
+    if let exposureS { out["exposureMs"] = exposureS * 1000 }
+    return out
+  }
 }
 
 struct FoodItem {
@@ -23,6 +39,23 @@ struct FoodItem {
   var points: [FoodPoint]
   /// Runner-up labels from the on-device classifier.
   var alternatives: [String] = []
+  /// Footprint on the plate and (LiDAR) height.
+  var measurement: ItemMeasurement?
+  /// Index in the saved scan's items, for corrections.
+  var scanIndex: Int?
+  /// The model's label when the user changed it.
+  var predicted: String?
+}
+
+/// Per-100 g values for item labels (Assets/nutrition_per100g.json, ml/foodclass/nutrition_table.py).
+enum FoodNutrition {
+  static let table: NutritionTable? = {
+    let bundle = Bundle.main.url(forResource: "TareCaptureAssets", withExtension: "bundle").flatMap(Bundle.init(url:)) ?? .main
+    return bundle.url(forResource: "nutrition_per100g", withExtension: "json")
+      .flatMap { try? Data(contentsOf: $0) }.flatMap { try? NutritionTable(json: $0) }
+  }()
+
+  static func per100g(_ label: String) -> Per100g? { table?.lookup(label) }
 }
 
 struct FoodState {
@@ -33,6 +66,15 @@ struct FoodState {
   /// "on-device" or "claude".
   var source = "on-device"
   var model: String?
+  /// Whole-plate dish guess (Food-101 classes), best first.
+  var dish: [(String, Double)] = []
+  /// Folder of this scan in the field log, and how many scans are saved.
+  var saved: String?
+  var savedCount = 0
+  /// User corrections to this scan, oldest first (also saved as corrections.json).
+  var corrections: [[String: Any]] = []
+  /// The user's name for the dish, when they corrected it.
+  var dishCorrected: String?
 
   static let palette: [(UIColor, String)] = [
     "#E4572E", "#17BEBB", "#FFC914", "#76B041", "#B07CFF", "#FF6F91", "#2E86AB", "#F18F01",
@@ -46,41 +88,82 @@ struct FoodState {
     var out: [String: Any] = ["phase": phase.rawValue, "source": source]
     if let error { out["error"] = error }
     if let model { out["model"] = model }
+    if let best = dish.first {
+      out["dish"] = ["label": dishCorrected ?? best.0, "confidence": dishCorrected == nil ? best.1 : 1,
+                     "alternatives": dish.map(\.0).filter { $0 != (dishCorrected ?? best.0) }.prefix(2).map { $0 },
+                     "corrected": dishCorrected != nil] as [String: Any]
+    }
+    if let saved { out["saved"] = saved }
+    out["savedCount"] = savedCount
     out["items"] = items.map { item -> [String: Any] in
-      ["label": item.label, "category": item.category, "confidence": item.confidence,
+      var row: [String: Any] = ["label": item.label, "category": item.category, "confidence": item.confidence,
        "color": Self.palette[item.colorIndex % Self.palette.count].1, "points": item.points.count,
-       "alternatives": item.alternatives]
+       "alternatives": item.alternatives, "corrected": item.predicted != nil]
+      if let n = FoodNutrition.per100g(item.label) { row["per100g"] = n.json }
+      if let m = item.measurement {
+        row.merge(m.json) { $1 }
+        if let grams = WholePieceDensity.grams(label: item.label, confidence: item.confidence, volumeM3: m.volumeM3) { row["grams"] = grams }
+      }
+      return row
     }
     return out
   }
 }
 
 extension TareCaptureView {
-  /// Keeps the most overhead accepted frame (tilt under 45°) as the food photo.
+  /// Keeps the best accepted frame (tilt under 45°) as the food photo: sharp and overhead
+  /// (FrameQuality.score), not just the most overhead, which in dim light was often smeared.
   func considerFoodPhoto(_ frame: ARFrame, pose: simd_double4x4) {
     let forward = -SIMD3(pose.columns.2.x, pose.columns.2.y, pose.columns.2.z)
     let tilt = acos(min(1, max(-1, simd_dot(simd_normalize(forward), SIMD3(0, -1, 0))))) * 180 / .pi
-    guard tilt < min(45, demo.photo?.tiltDeg ?? 45) else { return }
-    let keyframe = Keyframe(frame: frame, id: -1, includeDepth: true)
-    let buffer = frame.capturedImage, generation = demo.generation, context = demo.ciContext
-    demo.photo = FoodPhoto(keyframe: keyframe, jpeg: Data(), tiltDeg: tilt)  // Claim the slot; JPEG follows.
+    guard tilt < 45 else { return }
+    let buffer = frame.capturedImage
+    guard let quality = Self.frameQuality(buffer) else { return }
+    // 5% better to switch, so near-equal frames don't churn keyframe copies and JPEG encodes.
+    let score = FrameQuality.score(sharpness: quality.sharpness, tiltDeg: tilt)
+    guard demo.photo == nil || score > demo.photo!.score * 1.05 else { return }
+    var candidate = FoodPhoto(keyframe: Keyframe(frame: frame, id: -1, includeDepth: true), jpeg: Data(), tiltDeg: tilt,
+                              quality: quality, ambientLumens: frame.lightEstimate.map { Double($0.ambientIntensity) })
+    if #available(iOS 15.0, *) { candidate.exposureS = frame.camera.exposureDuration }
+    let generation = demo.generation, context = demo.ciContext
+    demo.photo = candidate  // Claim the slot; JPEG follows.
     demo.queue.async { [weak self] in
       guard let color = CGColorSpace(name: CGColorSpace.sRGB),
             let jpeg = context.jpegRepresentation(of: CIImage(cvPixelBuffer: buffer), colorSpace: color,
               options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9])
       else { return }
       DispatchQueue.main.async {
-        guard let self, generation == self.demo.generation, self.demo.photo?.tiltDeg == tilt else { return }
+        guard let self, generation == self.demo.generation, self.demo.photo?.tiltDeg == tilt,
+              self.demo.photo?.quality == quality else { return }
         self.demo.photo?.jpeg = jpeg
       }
     }
   }
 
+  /// Sharpness and brightness of the luma plane (ARKit frames are biplanar YCbCr).
+  static func frameQuality(_ buffer: CVPixelBuffer) -> FrameQuality.Measure? {
+    guard CVPixelBufferGetPlaneCount(buffer) >= 1 else { return nil }
+    CVPixelBufferLockBaseAddress(buffer, .readOnly)
+    defer { CVPixelBufferUnlockBaseAddress(buffer, .readOnly) }
+    guard let base = CVPixelBufferGetBaseAddressOfPlane(buffer, 0) else { return nil }
+    return FrameQuality.measure(luma: base.assumingMemoryBound(to: UInt8.self),
+                                widthPx: CVPixelBufferGetWidthOfPlane(buffer, 0), heightPx: CVPixelBufferGetHeightOfPlane(buffer, 0),
+                                bytesPerRow: CVPixelBufferGetBytesPerRowOfPlane(buffer, 0))
+  }
+
   /// `onDevice`: PlateItems + the bundled Core ML classifier (LocalFoodID.swift), no
   /// network. Otherwise the backend's Claude endpoint.
+  /// How far past the rim, as a fraction of its radius, food that continues from the plate
+  /// is followed (PlateItems.regions `reach`). 1.45 covered every overhang and oval-plate end
+  /// in the 2026-12-01 field scans, replayed offline; the crop around the rim is 5% wider.
+  static let foodReach = 1.45
+
   func demoIdentify(onDevice: Bool, _ completion: @escaping (Result<[String: Any], Error>) -> Void) {
     guard demo.stage == .done, let rim = demo.fit?.rim, let table = demo.table else {
       return completion(.failure(RimTapException("Finish the plate scan first.")))
+    }
+    guard demo.fitError == nil, (demo.fit?.edgeSupport ?? 0) >= (demo.selector?.config.minRimSupport ?? 0.3) else {
+      return completion(.failure(RimTapException("The plate outline is uncertain. Restart and recapture before identifying food.")))
     }
     guard let photo = demo.photo, !photo.jpeg.isEmpty else {
       return completion(.failure(RimTapException("No overhead photo yet. Restart and include a view from above.")))
@@ -99,11 +182,13 @@ extension TareCaptureView {
     emit("Identifying the food…")
     let token = Bundle.main.object(forInfoDictionaryKey: "TareApiToken") as? String
     let generation = demo.generation, context = demo.ciContext
+    let orbit = demo.orbit, lidarRim = demo.lidar
     let surfaceHeightM = Numerics.percentile(demo.spots.map(\.surfaceHeightM), 0.5) ?? PipelineConfig.Probe().fallbackSurfaceHeightM
 
-    func finish(_ result: Result<[FoodItem], Error>) {
+    func finish(_ result: Result<[FoodItem], Error>, dish: [(String, Double)] = [], saved: String? = nil) {
       DispatchQueue.main.async { [weak self] in
         guard let self, generation == self.demo.generation else { return }
+        self.demo.food.dish = dish; self.demo.food.saved = saved; self.demo.food.savedCount = FoodScanLog.count
         switch result {
         case .success(let items):
           self.demo.food.phase = .done; self.demo.food.items = items
@@ -122,30 +207,36 @@ extension TareCaptureView {
 
     func lift(_ point: SIMD2<Double>, _ crop: ImageCrop) -> FoodPoint? {
       FoodPointLifter.lift(crop.sensorPixel(normalized: point), keyframe: photo.keyframe,
-                           rim: rim, tablePlane: table, surfaceHeightM: surfaceHeightM)
+                           rim: rim, tablePlane: table, surfaceHeightM: surfaceHeightM, reach: Self.foodReach)
     }
 
     demo.queue.async {
-      guard let crop = ImageCrop.around(rim, tablePlane: table, in: photo.keyframe, margin: 1.15, rotatedClockwise: true),
+      guard let crop = ImageCrop.around(rim, tablePlane: table, in: photo.keyframe, margin: Self.foodReach + 0.05, rotatedClockwise: true),
             let upright = Self.uprightCrop(photo.jpeg, crop: crop, maxSidePx: 1092) else {
         return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
       }
       if let classifier {
-        // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside 90%.
-        guard let interior = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.9, atHeightM: surfaceHeightM),
-              let ring = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.78, atHeightM: surfaceHeightM),
-              let image = context.createCGImage(upright, from: upright.extent) else {
-          return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
-        }
         do {
-          let results = try classifier.identify(image, interior: interior, ring: ring, context: context)
-          let items = results.enumerated().compactMap { index, result -> FoodItem? in
+          let (scan, image) = try Self.identifyOnDevice(photo: photo, crop: crop, upright: upright, rim: rim, table: table,
+                                                        surfaceHeightM: surfaceHeightM, classifier: classifier, context: context)
+          let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
+            "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg, "photo": photo.json,
+            "fusion": classifier.fusion.map { ["alpha": $0.alpha, "beta": $0.beta, "segmenterProbs": scan.fusedWithSegmenter] as Any } ?? NSNull(),
+            "rimDiameterMm": rim.radiusM * 2000, "rim": FoodScanLog.rimJSON(rim), "surfaceHeightMm": surfaceHeightM * 1000])
+          if let saved {
+            FoodScanLog.saveGeometry(folder: saved, keyframe: photo.keyframe, crop: crop, table: table, rim: rim,
+                                     surfaceHeightM: surfaceHeightM, scan: scan)
+            FoodScanLog.saveOrbit(folder: saved, frames: orbit, table: table, rim: rim, lidarRim: lidarRim,
+                                  surfaceHeightM: surfaceHeightM)
+          }
+          let items = scan.items.enumerated().compactMap { index, result -> FoodItem? in
             let points = result.points.compactMap { lift($0, crop) }
             guard !points.isEmpty else { return nil }
             return FoodItem(label: result.label, category: result.category, confidence: result.confidence, colorIndex: index,
-                            points: points, alternatives: result.topK.dropFirst().map(\.0))
+                            points: points, alternatives: result.topK.dropFirst().map(\.0),
+                            measurement: result.measurement, scanIndex: index)
           }
-          finish(.success(items))
+          finish(.success(items), dish: scan.dish, saved: saved)
         } catch {
           finish(.failure(error))
         }
@@ -184,6 +275,58 @@ extension TareCaptureView {
     }
   }
 
+  /// On-device identification of one photo cropped to the plate: items with their footprint (and,
+  /// with LiDAR, height and volume), plus the upright plate image. Also used for the end-of-meal photo.
+  static func identifyOnDevice(photo: FoodPhoto, crop: ImageCrop, upright: CIImage, rim: RimEstimate, table: Plane,
+                               surfaceHeightM: Double, classifier: LocalFoodClassifier, context: CIContext) throws -> (LocalFoodScan, CGImage) {
+    // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside
+    // 90% and followed out to `foodReach` where it continues past that.
+    guard let interior = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.9, atHeightM: surfaceHeightM),
+          let ring = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.78, atHeightM: surfaceHeightM),
+          let reach = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: foodReach, atHeightM: surfaceHeightM),
+          let image = context.createCGImage(upright, from: upright.extent) else {
+      throw RimTapException("The plate is not inside the photo.")
+    }
+    var scan = try classifier.identify(image, interior: interior, ring: ring, reach: reach, context: context)
+    for i in scan.items.indices {
+      scan.items[i].measurement = ItemMeasurer.measure(
+        grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
+        tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
+    }
+    return (scan, image)
+  }
+
+  /// The user renames an item (`label` nil: not food, so it is removed) or the dish
+  /// (`index` nil). Logged next to the saved scan so field scans become labeled data.
+  func demoCorrect(index: Int?, label: String?) throws -> [String: Any] {
+    guard demo.food.phase == .done else { throw RimTapException("Identify the food first.") }
+    var entry: [String: Any] = ["time": ISO8601DateFormatter().string(from: Date())]
+    if let index {
+      guard demo.food.items.indices.contains(index) else { throw RimTapException("No such item.") }
+      let item = demo.food.items[index]
+      entry["target"] = "item"; entry["scanIndex"] = item.scanIndex as Any
+      entry["predicted"] = item.predicted ?? item.label; entry["from"] = item.label; entry["to"] = label ?? NSNull()
+      if let label {
+        demo.food.items[index].predicted = item.predicted ?? item.label
+        demo.food.items[index].label = label
+        demo.food.items[index].category = LocalFoodClassifier.shared?.categories[label] ?? "other"
+        demo.food.items[index].confidence = 1
+      } else {
+        demo.food.items.remove(at: index)
+      }
+    } else {
+      guard let label, !demo.food.dish.isEmpty else { throw RimTapException("No dish to correct.") }
+      entry["target"] = "dish"; entry["predicted"] = demo.food.dish[0].0
+      entry["from"] = demo.food.dishCorrected ?? demo.food.dish[0].0; entry["to"] = label
+      demo.food.dishCorrected = label
+    }
+    demo.food.corrections.append(entry)
+    if let saved = demo.food.saved { FoodScanLog.saveCorrections(demo.food.corrections, folder: saved) }
+    drawDemo()
+    emit(label.map { "Saved: \($0)." } ?? "Removed that item.")
+    return demo.food.status
+  }
+
   /// Crops the sensor-orientation JPEG, rotates it upright and scales it down.
   static func uprightCrop(_ jpeg: Data, crop: ImageCrop, maxSidePx: Double) -> CIImage? {
     guard let source = CGImageSourceCreateWithData(jpeg as CFData, nil),
@@ -216,19 +359,42 @@ extension TareCaptureView {
         demo.node.addChildNode(node)
       }
       let centroid = item.points.map(\.positionWorld).reduce(.zero, +) / Double(item.points.count)
-      let text = SCNText(string: item.label, extrusionDepth: 0)
-      text.font = UIFont.systemFont(ofSize: 10, weight: .bold)
-      text.flatness = 0.2
-      text.materials = [demoMaterial(color)]
-      let label = SCNNode(geometry: text)
-      let (minBound, maxBound) = label.boundingBox
-      label.pivot = SCNMatrix4MakeTranslation((minBound.x + maxBound.x) / 2, minBound.y, 0)
-      label.scale = SCNVector3(0.0015, 0.0015, 0.0015)  // 10 pt glyphs ≈ 1.5 cm tall.
-      label.simdPosition = SIMD3<Float>(centroid + (demo.heightOffsetM + 0.03) * table.normalWorld)
+      // The name, and under it the per-100 g marker ("165–328 kcal per 100 g" / "10 g fat, 24 g protein").
+      let marker = SCNNode()
+      func line(_ string: String, size: CGFloat, weight: UIFont.Weight, y: Float) {
+        let text = SCNText(string: string, extrusionDepth: 0)
+        text.font = UIFont.systemFont(ofSize: size, weight: weight)
+        text.flatness = 0.2
+        text.materials = [demoMaterial(color)]
+        let node = SCNNode(geometry: text)
+        let (minBound, maxBound) = node.boundingBox
+        node.pivot = SCNMatrix4MakeTranslation((minBound.x + maxBound.x) / 2, minBound.y, 0)
+        node.position = SCNVector3(0, y, 0)
+        marker.addChildNode(node)
+      }
+      line(item.label, size: 10, weight: .bold, y: 0)
+      if let n = FoodNutrition.per100g(item.label) {
+        for (k, text) in n.markerLines.enumerated() { line(text, size: 5.5, weight: .semibold, y: -8 - 7 * Float(k)) }
+      }
+      marker.scale = SCNVector3(0.0015, 0.0015, 0.0015)  // 10 pt glyphs ≈ 1.5 cm tall.
+      marker.simdPosition = SIMD3<Float>(centroid + (demo.heightOffsetM + 0.04) * table.normalWorld)
       let billboard = SCNBillboardConstraint()
       billboard.freeAxes = .Y
-      label.constraints = [billboard]
-      demo.node.addChildNode(label)
+      marker.constraints = [billboard]
+      demo.node.addChildNode(marker)
     }
+  }
+}
+
+extension ItemMeasurement {
+  /// Centimeters for the app and the field log.
+  var json: [String: Any] {
+    var out: [String: Any] = ["areaCm2": footprint.areaM2 * 1e4, "lengthCm": footprint.lengthM * 100,
+                              "widthCm": footprint.widthM * 100, "footprintHeightCorrected": footprint.heightCorrected]
+    if let heightM { out["heightCm"] = heightM * 100 }
+    if let heightUncertaintyM { out["heightUncertaintyCm"] = heightUncertaintyM * 100 }
+    if let volumeM3 { out["volumeCm3"] = volumeM3 * 1e6 }
+    if let meanHeightM { out["meanHeightCm"] = meanHeightM * 100 }
+    return out
   }
 }

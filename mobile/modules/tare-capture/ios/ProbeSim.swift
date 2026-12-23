@@ -270,7 +270,11 @@ extension TareCaptureView {
     let started = demo.probe.run(stops, upWorld: up, viewerWorld: SIMD3(Double(camera.x), Double(camera.y), Double(camera.z))) { [weak self] done, total, label in
       guard let self else { return }
       if let label { self.emit("Probing \(label) (\(done + 1) of \(total))…") }
-      else if done == total, !self.demo.probe.running { self.emit("Probed \(total) spot\(total == 1 ? "" : "s").") }
+      else if done == total, !self.demo.probe.running {
+        self.emit("Probed \(total) spot\(total == 1 ? "" : "s").")
+        // Probing done: the next steady weight starts the meal.
+        if self.demo.meal.phase == .off, self.demo.food.phase == .done { self.mealStart() }
+      }
     }
     if !started { emit("The probe model is missing from the app bundle.") }
   }
