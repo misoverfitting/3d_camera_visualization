@@ -128,7 +128,9 @@ enum FoodScanLog {
   ///   orbit/depth-<i>.f32     LiDAR depth in meters, little-endian float32, row-major
   ///   orbit/confidence-<i>.u8 ARKit confidence 0-2 per depth pixel
   /// The rim as saved in geometry.json and orbit.json. Non-round rims add their outline:
-  /// a superellipse in the table plane (MealScan `RimOutline`); `radiusM` is then the
+  /// a superellipse in the table plane (MealScan `RimOutline`), or for any other shape also
+  /// `radiiM` (distance from the center at equally spaced table-plane angles from 0) and
+  /// `risesM` (rim height above `heightM` at those angles); `radiusM` is then the
   /// circumscribed radius.
   static func rimJSON(_ rim: RimEstimate) -> [String: Any] {
     var json: [String: Any] = ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z],
@@ -137,6 +139,12 @@ enum FoodScanLog {
       json["outline"] = ["halfLengthM": o.halfLengthM, "halfWidthM": o.halfWidthM, "rotationRad": o.rotationRad,
                          "exponent": o.exponent, "areaM2": o.areaM2,
                          "riseAlongLengthM": o.riseAlongLengthM, "riseAlongWidthM": o.riseAlongWidthM, "riseExponent": o.riseExponent]
+      if let radii = o.radiiM {
+        var outline = json["outline"] as! [String: Any]
+        outline["radiiM"] = radii
+        if let rises = o.risesM { outline["risesM"] = rises }
+        json["outline"] = outline
+      }
     }
     return json
   }

@@ -270,8 +270,11 @@ extension EdgeRimFitter {
 
   /// Mean normalized gradient across the projected outline, over all views (as for circles).
   func outlineSupport(_ views: [PreparedView], frame: PlaneFrame, params p: [Double], samples: Int) -> Double {
-    let outline = Self.outline(p)
-    let center = SIMD2(p[0], p[1]), heightM = p[6]
+    outlineSupport(views, frame: frame, outline: Self.outline(p), center: SIMD2(p[0], p[1]), heightM: p[6], samples: samples)
+  }
+
+  func outlineSupport(_ views: [PreparedView], frame: PlaneFrame, outline: RimOutline, center: SIMD2<Double>,
+                      heightM: Double, samples: Int) -> Double {
     func point(_ a: Double) -> SIMD3<Double> {
       let offset = outline.radiusM(towardRad: a) * SIMD2(cos(a), sin(a))
       return frame.world(center + offset, heightM: heightM + outline.riseM(atOffset: offset))

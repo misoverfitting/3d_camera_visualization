@@ -30,6 +30,12 @@ public struct RimObservation: Sendable {
 /// sides. The rim's height above `RimEstimate.heightM` at an outline point (x, y) in the
 /// outline's axes is riseAlongLength·|x/halfLength|^p + riseAlongWidth·|y/halfWidth|^p,
 /// so riseAlongWidth raises the two long sides and riseAlongLength the two ends.
+///
+/// Free-form outlines (any shape that is star-shaped about its center: baskets, boards,
+/// rounded triangles, plates with straight sides and round corners) set `radiiM`, the
+/// distance from the center at equally spaced table-plane angles from 0, and `risesM`, the
+/// rim's height above `RimEstimate.heightM` at the same angles. Both are interpolated
+/// smoothly between angles; the superellipse parameters then only describe its extent.
 public struct RimOutline: Sendable, Equatable {
   public var halfLengthM: Double
   public var halfWidthM: Double
@@ -38,6 +44,9 @@ public struct RimOutline: Sendable, Equatable {
   public var riseAlongLengthM: Double
   public var riseAlongWidthM: Double
   public var riseExponent: Double
+  /// Free-form outline (see above); nil for a superellipse.
+  public var radiiM: [Double]? = nil
+  public var risesM: [Double]? = nil
 
   public init(halfLengthM: Double, halfWidthM: Double, rotationRad: Double, exponent: Double,
               riseAlongLengthM: Double = 0, riseAlongWidthM: Double = 0, riseExponent: Double = 4) {
@@ -45,11 +54,55 @@ public struct RimOutline: Sendable, Equatable {
     self.riseAlongLengthM = riseAlongLengthM; self.riseAlongWidthM = riseAlongWidthM; self.riseExponent = riseExponent
   }
 
-  public var isLevel: Bool { abs(riseAlongLengthM) < 0.001 && abs(riseAlongWidthM) < 0.001 }
+  /// A free-form outline. Its length and width are its extent along and across its principal
+  /// axis; `riseExponent` sets how the rim's rise fades toward the center.
+  public init(radiiM: [Double], risesM: [Double]? = nil, riseExponent: Double = 4) {
+    precondition(radiiM.count >= 8 && (risesM == nil || risesM!.count == radiiM.count))
+    self.init(halfLengthM: 0, halfWidthM: 0, rotationRad: 0, exponent: 2, riseExponent: riseExponent)
+    self.radiiM = radiiM
+    self.risesM = risesM.flatMap { rises in rises.allSatisfy { abs($0) < 0.0005 } ? nil : rises }
+    let points = (0..<360).map { i -> SIMD2<Double> in
+      let a = Double(i) * .pi / 180
+      return radiusM(towardRad: a) * SIMD2(cos(a), sin(a))
+    }
+    let mean = points.reduce(.zero, +) / Double(points.count)
+    var xx = 0.0, xy = 0.0, yy = 0.0
+    for p in points { let d = p - mean; xx += d.x * d.x; xy += d.x * d.y; yy += d.y * d.y }
+    rotationRad = 0.5 * atan2(2 * xy, xx - yy)
+    let axis = SIMD2(cos(rotationRad), sin(rotationRad)), across = SIMD2(-axis.y, axis.x)
+    func half(_ v: SIMD2<Double>) -> Double {
+      let d = points.map { simd_dot($0, v) }
+      return (d.max()! - d.min()!) / 2
+    }
+    halfLengthM = half(axis); halfWidthM = half(across)
+    if halfWidthM > halfLengthM { swap(&halfLengthM, &halfWidthM); rotationRad += .pi / 2 }
+    rotationRad = remainder(rotationRad, .pi)
+  }
+
+  public var isFreeform: Bool { radiiM != nil }
+
+  public var isLevel: Bool {
+    if isFreeform { return risesM == nil }
+    return abs(riseAlongLengthM) < 0.001 && abs(riseAlongWidthM) < 0.001
+  }
+
+  /// Periodic cubic (Catmull-Rom) interpolation of values at equally spaced angles from 0.
+  static func periodic(_ values: [Double], atRad angleRad: Double) -> Double {
+    let n = values.count
+    var t = angleRad / (2 * .pi) * Double(n)
+    t -= (t / Double(n)).rounded(.down) * Double(n)
+    let i = Int(t.rounded(.down)) % n, f = t - t.rounded(.down)
+    let p0 = values[(i + n - 1) % n], p1 = values[i], p2 = values[(i + 1) % n], p3 = values[(i + 2) % n]
+    return p1 + 0.5 * f * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)))
+  }
 
   /// Rim height above the base height at an in-plane offset from the center (on or inside the outline).
   public func riseM(atOffset p: SIMD2<Double>) -> Double {
     guard !isLevel else { return 0 }
+    if let risesM {
+      let a = atan2(p.y, p.x), r = radiusM(towardRad: a)
+      return Self.periodic(risesM, atRad: a) * pow(min(simd_length(p) / max(r, 1e-6), 1.5), riseExponent)
+    }
     let c = cos(rotationRad), s = sin(rotationRad)
     let x = abs(c * p.x + s * p.y) / halfLengthM, y = abs(-s * p.x + c * p.y) / halfWidthM
     return riseAlongLengthM * pow(min(x, 1.5), riseExponent) + riseAlongWidthM * pow(min(y, 1.5), riseExponent)
@@ -57,10 +110,14 @@ public struct RimOutline: Sendable, Equatable {
 
   /// Rim height above the base height where the outline meets the direction `angleRad`.
   public func riseM(towardRad angleRad: Double) -> Double {
-    isLevel ? 0 : riseM(atOffset: radiusM(towardRad: angleRad) * SIMD2(cos(angleRad), sin(angleRad)))
+    if let risesM { return Self.periodic(risesM, atRad: angleRad) }
+    return isLevel ? 0 : riseM(atOffset: radiusM(towardRad: angleRad) * SIMD2(cos(angleRad), sin(angleRad)))
   }
 
-  public var maxRiseM: Double { max(0, riseAlongLengthM) + max(0, riseAlongWidthM) }
+  public var maxRiseM: Double {
+    if isFreeform { return max(0, (0..<360).map { riseM(towardRad: Double($0) * .pi / 180) }.max()!) }
+    return max(0, riseAlongLengthM) + max(0, riseAlongWidthM)
+  }
 
   public static func circle(radiusM: Double) -> RimOutline {
     RimOutline(halfLengthM: radiusM, halfWidthM: radiusM, rotationRad: 0, exponent: 2)
@@ -68,6 +125,7 @@ public struct RimOutline: Sendable, Equatable {
 
   /// Distance from the center to the outline toward `angleRad` (table-plane angle, from x toward z).
   public func radiusM(towardRad angleRad: Double) -> Double {
+    if let radiiM { return Self.periodic(radiiM, atRad: angleRad) }
     let c = abs(cos(angleRad - rotationRad)) / halfLengthM, s = abs(sin(angleRad - rotationRad)) / halfWidthM
     // Scale by the larger term first so high exponents do not underflow.
     let m = max(c, s)
@@ -81,7 +139,11 @@ public struct RimOutline: Sendable, Equatable {
   }
 
   public var areaM2: Double {
-    4 * halfLengthM * halfWidthM * pow(tgamma(1 + 1 / exponent), 2) / tgamma(1 + 2 / exponent)
+    if isFreeform {
+      let n = 720
+      return (0..<n).map { i in pow(radiusM(towardRad: 2 * .pi * Double(i) / Double(n)), 2) }.reduce(0, +) * .pi / Double(n)
+    }
+    return 4 * halfLengthM * halfWidthM * pow(tgamma(1 + 1 / exponent), 2) / tgamma(1 + 2 / exponent)
   }
 
   /// Within a millimetre of a level circle.
