@@ -195,6 +195,16 @@ enum FoodScanLog {
     try? data.write(to: root.appendingPathComponent(folder, isDirectory: true).appendingPathComponent("corrections.json"))
   }
 
+  /// The meal that followed a scan (MealSession.swift): weights, what was left, the intake, and
+  /// the end-of-meal photo.
+  static func saveMeal(_ meal: [String: Any], endPhotoJPEG: Data?, folder: String) {
+    let dir = root.appendingPathComponent(folder, isDirectory: true)
+    if let data = try? JSONSerialization.data(withJSONObject: meal, options: [.prettyPrinted, .sortedKeys]) {
+      try? data.write(to: dir.appendingPathComponent("meal.json"))
+    }
+    if let endPhotoJPEG { try? endPhotoJPEG.write(to: dir.appendingPathComponent("end.jpg")) }
+  }
+
   /// All saved scans as one zip in the temporary directory.
   static func zip() throws -> URL {
     guard count > 0 else { throw RimTapException("No food scans saved yet.") }

@@ -216,21 +216,9 @@ extension TareCaptureView {
         return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
       }
       if let classifier {
-        // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside
-        // 90% and followed out to `foodReach` where it continues past that.
-        guard let interior = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.9, atHeightM: surfaceHeightM),
-              let ring = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.78, atHeightM: surfaceHeightM),
-              let reach = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: Self.foodReach, atHeightM: surfaceHeightM),
-              let image = context.createCGImage(upright, from: upright.extent) else {
-          return finish(.failure(RimTapException("The plate is not inside the overhead photo.")))
-        }
         do {
-          var scan = try classifier.identify(image, interior: interior, ring: ring, reach: reach, context: context)
-          for i in scan.items.indices {
-            scan.items[i].measurement = ItemMeasurer.measure(
-              grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
-              tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
-          }
+          let (scan, image) = try Self.identifyOnDevice(photo: photo, crop: crop, upright: upright, rim: rim, table: table,
+                                                        surfaceHeightM: surfaceHeightM, classifier: classifier, context: context)
           let saved = FoodScanLog.save(frameJPEG: photo.jpeg, plate: image, scan: scan, info: [
             "model": "FoodClassifier \(classifier.version)", "tiltDeg": photo.tiltDeg, "photo": photo.json,
             "fusion": classifier.fusion.map { ["alpha": $0.alpha, "beta": $0.beta, "segmenterProbs": scan.fusedWithSegmenter] as Any } ?? NSNull(),
@@ -285,6 +273,27 @@ extension TareCaptureView {
         finish(.success(lifted))
       }.resume()
     }
+  }
+
+  /// On-device identification of one photo cropped to the plate: items with their footprint (and,
+  /// with LiDAR, height and volume), plus the upright plate image. Also used for the end-of-meal photo.
+  static func identifyOnDevice(photo: FoodPhoto, crop: ImageCrop, upright: CIImage, rim: RimEstimate, table: Plane,
+                               surfaceHeightM: Double, classifier: LocalFoodClassifier, context: CIContext) throws -> (LocalFoodScan, CGImage) {
+    // Bare plate is expected between 78% and 90% of the rim radius; food is searched inside
+    // 90% and followed out to `foodReach` where it continues past that.
+    guard let interior = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.9, atHeightM: surfaceHeightM),
+          let ring = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: 0.78, atHeightM: surfaceHeightM),
+          let reach = crop.outline(of: rim, tablePlane: table, in: photo.keyframe, scale: foodReach, atHeightM: surfaceHeightM),
+          let image = context.createCGImage(upright, from: upright.extent) else {
+      throw RimTapException("The plate is not inside the photo.")
+    }
+    var scan = try classifier.identify(image, interior: interior, ring: ring, reach: reach, context: context)
+    for i in scan.items.indices {
+      scan.items[i].measurement = ItemMeasurer.measure(
+        grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
+        tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
+    }
+    return (scan, image)
   }
 
   /// The user renames an item (`label` nil: not food, so it is removed) or the dish

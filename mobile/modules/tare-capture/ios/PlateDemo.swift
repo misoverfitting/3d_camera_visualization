@@ -59,6 +59,8 @@ final class PlateDemo {
   /// each food scan (FoodScanLog.saveOrbit) so depth methods can be replayed and scored offline.
   var orbit: [OrbitFrame] = []
   var food = FoodState()
+  /// Scale, starting weight, eating, end photo and intake (MealSession.swift).
+  var meal = MealState()
   /// The prototype probe pen visiting each point (ProbeSim.swift).
   let probe = ProbeSim()
   let ciContext = CIContext()
@@ -72,7 +74,7 @@ final class PlateDemo {
   func reset() {
     stage = .idle; table = nil; tableMarkerWorld = nil; tableOffsetM = 0; taps = []; selector = nil; views = []; lastPose = nil; hint = nil
     fit = nil; fitError = nil; spots = []; lidar = nil; fittedViews = 0; finalPending = false; generation += 1
-    photo = nil; orbit = []; food = FoodState(); probe.stop()
+    photo = nil; orbit = []; food = FoodState(); meal = MealState(); probe.stop()
     building = 0; finishRequested = false; imageBuildFailures = 0; rejectionCounts = [:]
     lastConsidered = 0; fitting = false
     node.childNodes.forEach { $0.removeFromParentNode() }
@@ -106,6 +108,7 @@ final class PlateDemo {
     out["hasPhoto"] = photo?.jpeg.isEmpty == false
     if let photo, !photo.jpeg.isEmpty { out["photo"] = photo.json }
     out["probe"] = probe.status
+    out["meal"] = meal.status
     return out
   }
 
@@ -370,6 +373,7 @@ extension TareCaptureView {
       }
     case .done:
       if demo.fitting || demo.finalPending { return "Finding the rim…" }
+      if let meal = mealMessage() { return meal }
       let probe = demo.probe
       if probe.running { return "Probing \(probe.current ?? "the plate") (\(min(probe.done + 1, probe.total)) of \(probe.total))…" }
       if probe.total > 0 && probe.done == probe.total { return "Probed \(probe.total) spot\(probe.total == 1 ? "" : "s")." }

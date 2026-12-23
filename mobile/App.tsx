@@ -6,7 +6,9 @@ import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { brand, Button, TareLogo } from './Brand';
 
-type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number } };
+type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number }; meal?: Meal };
+type Meal = { phase: 'off' | 'waitingStart' | 'eating' | 'endPhoto' | 'measuring' | 'done'; scale?: { name: string; simulated: boolean; grams?: number; steadyG?: number }; startG?: number; endG?: number; addedG: number; eatenG?: number; suggestDone: boolean; lifted: boolean; scanSpreadG: number; events: { type: 'added' | 'lifted'; grams?: number }[]; error?: string; result?: MealResult };
+type MealResult = { eatenG: number; kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; cleanPlate: boolean; unknownG: number; items: { label: string; eatenG: number; fractionLeft: number; kcalLow?: number; kcalHigh?: number; fatG?: number; proteinG?: number }[] };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
 type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number; per100g?: Per100g };
@@ -14,7 +16,7 @@ type Per100g = { kcalLow: number; kcalHigh: number; fatG: number; proteinG: numb
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
 type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; onStatus: (event: { nativeEvent: Status }) => void };
 const CaptureView = requireNativeViewManager<CaptureProps>('TareCapture');
-const capture = requireNativeModule<{ shareRecording(path: string): Promise<void>; latestRecording(): Promise<string | null>; demoFinish(): Promise<void>; demoReset(): Promise<void>; demoNudge(deltaMm: number): Promise<void>; demoAdjustTable(deltaMm: number): Promise<void>; demoIdentify(source: FoodSource): Promise<Food>; demoProbe(): Promise<void>; shareFoodScans(): Promise<void>; demoCorrect(index: number | null, label: string | null): Promise<Food> }>('TareCapture');
+const capture = requireNativeModule<{ shareRecording(path: string): Promise<void>; latestRecording(): Promise<string | null>; demoFinish(): Promise<void>; demoReset(): Promise<void>; demoNudge(deltaMm: number): Promise<void>; demoAdjustTable(deltaMm: number): Promise<void>; demoIdentify(source: FoodSource): Promise<Food>; demoProbe(): Promise<void>; shareFoodScans(): Promise<void>; demoCorrect(index: number | null, label: string | null): Promise<Food>; mealStart(): Promise<void>; mealDone(): Promise<void>; mealPhoto(): Promise<void>; mealClean(): Promise<void>; simScale(action: 'bite' | 'add' | 'lift' | 'putBack'): Promise<void> }>('TareCapture');
 type Mode = 'demo' | 'rim' | 'scan';
 const MODES: [Mode, string][] = [['demo', 'Plate scan'], ['rim', 'Rim test'], ['scan', '3D capture']];
 
@@ -190,6 +192,7 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     {food?.savedCount ? <Button title={`Share food scans (${food.savedCount})`} onPress={() => capture.shareFoodScans().catch(error => Alert.alert('Could not share', String(error)))} /> : null}
     {demo.probe?.running ? <Text style={styles.copy}>Probing {Math.min(demo.probe.done + 1, demo.probe.total)} of {demo.probe.total}…</Text>
       : fitted && approved && food?.phase !== 'working' ? <Button title={demo.probe?.done ? 'Probe again' : 'Simulate probing'} onPress={() => capture.demoProbe()} /> : null}
+    {food?.phase === 'done' && demo.meal ? <MealPanel meal={demo.meal} probing={!!demo.probe?.running} /> : null}
     {demo.spots > 0 ? <View style={styles.row}>
       <Button title="Points down 2 mm" onPress={() => capture.demoNudge(-2)} />
       <Text style={styles.copy}>{(demo.heightOffsetMm ?? 0) >= 0 ? '+' : ''}{(demo.heightOffsetMm ?? 0).toFixed(0)} mm</Text>
@@ -197,6 +200,60 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     </View> : null}
   </View>;
 }
+const g = (grams: number) => `${Math.round(grams)} g`;
+const kcal = (lo: number, hi: number) => Math.round(lo) === Math.round(hi) ? `${Math.round(lo)} kcal` : `${Math.round(lo)}–${Math.round(hi)} kcal`;
+const leftText = (fraction: number) => fraction < 0.03 ? 'all of it' : fraction > 0.97 ? 'none of it' : `about ${Math.round((1 - fraction) * 100)}%`;
+
+// The meal after the scan: starting weight, eating, All done, a photo of what's left, the intake.
+function MealPanel({ meal, probing }: { meal: Meal; probing: boolean }) {
+  const scale = meal.scale;
+  const act = (f: () => Promise<void>) => () => { f().catch(error => Alert.alert('Something went wrong', String(error))); };
+  const r = meal.result;
+  return <View style={styles.mealCard}>
+    <View style={styles.row}>
+      <Text style={styles.eyebrow}>MEAL</Text>
+      {scale ? <Text style={styles.small}>{scale.simulated ? 'SIMULATED SCALE' : scale.name.toUpperCase()} · {scale.grams != null ? g(scale.grams) : '—'}</Text> : null}
+    </View>
+    {meal.scanSpreadG > 10 ? <Text style={styles.error}>The scale reading moved by {g(meal.scanSpreadG)} during the scan. Make sure nothing but the plate is on the scale.</Text> : null}
+    {meal.phase === 'off' && !probing ? <>
+      <Text style={styles.copy}>Probe the food, or start the meal now. The plate is weighed once nothing is touching it.</Text>
+      <Button primary title="Start meal" onPress={act(capture.mealStart)} />
+    </> : null}
+    {meal.phase === 'waitingStart' ? <Text style={styles.copy}>Weighing the plate… keep hands and utensils off it for a moment.</Text> : null}
+    {meal.startG != null && meal.phase !== 'done' ? <Text style={styles.small}>Start: {g(meal.startG)} on the scale (plate and food){meal.addedG > 0 ? ` · ${g(meal.addedG)} added since` : ''}</Text> : null}
+    {meal.phase === 'eating' ? <>
+      {meal.suggestDone ? <Text style={styles.copy}>Nothing has changed for a while. Finished?</Text> : null}
+      <Button primary title="All done" onPress={act(capture.mealDone)} />
+    </> : null}
+    {meal.phase === 'endPhoto' ? <>
+      <Text style={styles.copy}>{meal.lifted ? 'The plate came off the scale, so its finishing weight is saved. If anything was left, put it back and take a photo.' : 'Hold the phone over the plate so all of it is in view.'}</Text>
+      {meal.error ? <Text style={styles.error}>{meal.error}</Text> : null}
+      <View style={styles.row}>
+        <View style={{ flex: 1 }}><Button primary title="Take photo" onPress={act(capture.mealPhoto)} /></View>
+        <View style={{ flex: 1 }}><Button title="Plate was clean" onPress={act(capture.mealClean)} /></View>
+      </View>
+    </> : null}
+    {meal.phase === 'measuring' ? <Text style={styles.copy}>Measuring what's left…</Text> : null}
+    {r ? <View>
+      <Text style={styles.resultHeadline}>{kcal(r.kcalLow, r.kcalHigh)}</Text>
+      <Text style={styles.copy}>You ate {g(r.eatenG)}: {g(r.fatG)} fat, {g(r.proteinG)} protein, {g(r.carbsG)} carbs.</Text>
+      {r.items.map((item, i) => <Text key={`${i}-${item.label}`} style={styles.small}>{item.label}: {g(item.eatenG)} ({leftText(item.fractionLeft)}){item.kcalLow != null ? ` · ${kcal(item.kcalLow, item.kcalHigh!)}` : ' · no nutrition data'}</Text>)}
+      <Text style={styles.small}>Grams come from the scale. Calories are a range because what's in each food comes from a food database until the probe measures it.{r.unknownG > 0 ? ` ${g(r.unknownG)} is food we have no data for.` : ''}{scale?.simulated ? ' This meal used the simulated scale, so its weights are made up from the camera.' : ''}</Text>
+    </View> : null}
+    {scale?.simulated && (meal.phase === 'eating' || meal.phase === 'endPhoto') ? <View style={styles.simBox}>
+      <Text style={styles.small}>SIMULATE THE SCALE</Text>
+      <View style={styles.chips}>
+        {meal.phase === 'eating' ? <>
+          <Pressable accessibilityRole="button" onPress={act(() => capture.simScale('bite'))} style={styles.chip}><Text style={styles.chipText}>Take a bite</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={act(() => capture.simScale('add'))} style={styles.chip}><Text style={styles.chipText}>Add 50 g</Text></Pressable>
+          <Pressable accessibilityRole="button" onPress={act(() => capture.simScale('lift'))} style={styles.chip}><Text style={styles.chipText}>Lift plate</Text></Pressable>
+        </> : <Pressable accessibilityRole="button" onPress={act(() => capture.simScale('putBack'))} style={styles.chip}><Text style={styles.chipText}>Put plate back</Text></Pressable>}
+      </View>
+    </View> : null}
+    {meal.events.filter(e => e.type === 'added').map((e, i) => <Text key={i} style={styles.small}>Food added: {g(e.grams ?? 0)}</Text>)}
+  </View>;
+}
+
 const styles = StyleSheet.create({
   page: { flex: 1, backgroundColor: brand.background },
   loading: { flex: 1, justifyContent: 'center', alignItems: 'center' },
@@ -224,6 +281,9 @@ const styles = StyleSheet.create({
   legend: { flexDirection: 'row', alignItems: 'center', gap: 8, borderBottomWidth: 1, borderColor: brand.line },
   swatch: { width: 7, height: 7 },
   notice: { marginVertical: 8, padding: 12, borderLeftWidth: 2, borderColor: brand.accent, backgroundColor: brand.panel },
+  mealCard: { marginVertical: 10, paddingVertical: 12, borderTopWidth: 1, borderBottomWidth: 1, borderColor: brand.line },
+  resultHeadline: { paddingTop: 6, fontFamily: brand.sans, fontSize: 30, lineHeight: 36, color: brand.ink },
+  simBox: { marginTop: 10, padding: 10, borderWidth: 1, borderStyle: 'dashed', borderColor: brand.line },
   noticeTitle: { fontFamily: brand.sans, fontSize: 15, color: brand.ink },
   itemRow: { paddingBottom: 6, borderBottomWidth: 1, borderColor: brand.line },
   chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, paddingVertical: 4 },

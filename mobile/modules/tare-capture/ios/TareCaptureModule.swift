@@ -62,6 +62,12 @@ public class TareCaptureModule: Module {
     AsyncFunction("demoProbe") { TareCaptureView.current?.demoProbe() }.runOnQueue(.main)
     AsyncFunction("demoAdjustTable") { (deltaMm: Double) in TareCaptureView.current?.demoAdjustTable(deltaMm) }.runOnQueue(.main)
     AsyncFunction("demoNudge") { (deltaMm: Double) in TareCaptureView.current?.demoNudge(deltaMm) }.runOnQueue(.main)
+    // The meal after the scan (MealSession.swift).
+    AsyncFunction("mealStart") { TareCaptureView.current?.mealStart() }.runOnQueue(.main)
+    AsyncFunction("mealDone") { TareCaptureView.current?.mealDone() }.runOnQueue(.main)
+    AsyncFunction("mealPhoto") { TareCaptureView.current?.mealPhoto() }.runOnQueue(.main)
+    AsyncFunction("mealClean") { TareCaptureView.current?.mealClean() }.runOnQueue(.main)
+    AsyncFunction("simScale") { (action: String) in TareCaptureView.current?.simScale(action) }.runOnQueue(.main)
     View(TareCaptureView.self) {
       Events("onStatus")
       Prop("recording") { (view: TareCaptureView, value: Bool) in view.setRecording(value) }
@@ -451,7 +457,7 @@ final class TareCaptureView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     }
     trackingDescription = tracking
     processDepth(frame)
-    if demo.enabled { demoConsider(frame) }
+    if demo.enabled { demoConsider(frame); mealTick(frame) }
     if frame.timestamp - lastStatus > 1 {
       lastStatus = frame.timestamp
       // Reconcile the complete live anchor list, including anchors whose initial
