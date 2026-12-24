@@ -173,6 +173,98 @@ final class OrbitTests: XCTestCase {
     assertOutline(try fit(scene, seedOffset: SIMD3(0.01, 0, 0.01)), plate, heightM: 0.015)
   }
 
+  // MARK: Free-form outlines
+
+  /// A rectangle with straight sides and round corners (a superellipse only approximates it).
+  static func roundedRectangle(halfLengthM a: Double, halfWidthM b: Double, cornerM rc: Double, rotationRad: Double) -> RimOutline {
+    func inside(_ p: SIMD2<Double>) -> Bool {
+      let q = SIMD2(abs(p.x) - (a - rc), abs(p.y) - (b - rc))
+      return simd_length(simd_max(q, .zero)) + min(max(q.x, q.y), 0) - rc <= 0
+    }
+    return RimOutline(radiiM: (0..<360).map { i in
+      let angle = Double(i) * .pi / 180 - rotationRad, d = SIMD2(cos(angle), sin(angle))
+      var lo = 0.0, hi = 0.5
+      for _ in 0..<50 { let mid = (lo + hi) / 2; if inside(mid * d) { lo = mid } else { hi = mid } }
+      return lo
+    })
+  }
+
+  /// Outline points in the table plane about the dish center.
+  func points(_ outline: RimOutline, center: SIMD2<Double> = .zero) -> [SIMD2<Double>] {
+    (0..<360).map { i in
+      let a = Double(i) * .pi / 180
+      return center + outline.radiusM(towardRad: a) * SIMD2(cos(a), sin(a))
+    }
+  }
+
+  /// Every point of each outline within `toleranceM` of the other, and the rim height round it.
+  func assertSameShape(_ fit: EdgeRimFit, _ truth: RimOutline, heightM: Double, toleranceM: Double = 0.004,
+                       file: StaticString = #filePath, line: UInt = #line) {
+    guard let outline = fit.rim.outline else { return XCTFail("expected a non-round outline", file: file, line: line) }
+    let center = Synthetic.table.coordinates2D(fit.rim.centerWorld) - Synthetic.table.coordinates2D(Synthetic.dishCenter)
+    let found = points(outline, center: center), expected = points(truth)
+    func worst(_ a: [SIMD2<Double>], _ b: [SIMD2<Double>]) -> Double { a.map { p in b.map { simd_distance(p, $0) }.min()! }.max()! }
+    XCTAssertLessThan(max(worst(found, expected), worst(expected, found)), toleranceM, "outline", file: file, line: line)
+    for i in 0..<16 {
+      let a = Double(i) * .pi / 8, p = center + outline.radiusM(towardRad: a) * SIMD2(cos(a), sin(a))
+      XCTAssertEqual(fit.rim.heightM(towardRad: a), heightM + truth.riseM(towardRad: atan2(p.y, p.x)), accuracy: 0.004,
+                     "height toward \(i * 360 / 16)°", file: file, line: line)
+    }
+  }
+
+  func testEdgeFitFindsStraightSidedRectangle() throws {
+    // A deep rectangular basket: straight sides, 3 cm corners, 5 cm tall.
+    let basket = Self.roundedRectangle(halfLengthM: 0.12, halfWidthM: 0.08, cornerM: 0.03, rotationRad: 0.4)
+    let scene = DishImageScene(radiusM: 0.12, rimHeightM: 0.05, wellRadiusM: 0.1, outline: basket)
+    let fit = try fit(scene, seedOffset: SIMD3(0.02, 0, -0.01))
+    assertSameShape(fit, basket, heightM: 0.05, toleranceM: 0.003)
+  }
+
+  func testEdgeFitFindsSquarePlateWithSharpCorners() throws {
+    let square = Self.roundedRectangle(halfLengthM: 0.11, halfWidthM: 0.11, cornerM: 0.012, rotationRad: -0.25)
+    let scene = DishImageScene(radiusM: 0.11, rimHeightM: 0.02, wellRadiusM: 0.085, food: (SIMD2(0.02, -0.01), 0.04),
+                               outline: square)
+    assertSameShape(try fit(scene, seedOffset: SIMD3(-0.02, 0, 0.02)), square, heightM: 0.02, toleranceM: 0.003)
+  }
+
+  func testEdgeFitFindsAnyShape() throws {
+    // A rounded triangle and an egg-shaped dish: neither is a superellipse.
+    let triangle = RimOutline(radiiM: (0..<360).map { 0.105 + 0.02 * cos(3 * (Double($0) * .pi / 180 - 0.3)) })
+    let tri = DishImageScene(radiusM: 0.125, rimHeightM: 0.02, wellRadiusM: 0.1, outline: triangle)
+    assertSameShape(try fit(tri, seedOffset: SIMD3(0.02, 0, 0.01)), triangle, heightM: 0.02)
+    let egg = RimOutline(radiiM: (0..<360).map { i in let a = Double(i) * .pi / 180; return 0.1 + 0.018 * cos(a) + 0.01 * cos(2 * a) })
+    let eggScene = DishImageScene(radiusM: 0.128, rimHeightM: 0.025, wellRadiusM: 0.1, outline: egg)
+    assertSameShape(try fit(eggScene, seedOffset: SIMD3(-0.01, 0, 0.02)), egg, heightM: 0.025)
+  }
+
+  func testFreeformOutlineGeometry() {
+    let circle = RimOutline(radiiM: [Double](repeating: 0.1, count: 36))
+    XCTAssertEqual(circle.radiusM(towardRad: 0.123), 0.1, accuracy: 1e-12)
+    XCTAssertEqual(circle.areaM2, .pi * 0.01, accuracy: 1e-9)
+    XCTAssertTrue(circle.isRound)
+    XCTAssertTrue(circle.isLevel)
+    let rect = Self.roundedRectangle(halfLengthM: 0.12, halfWidthM: 0.08, cornerM: 0.03, rotationRad: 0.4)
+    XCTAssertEqual(rect.halfLengthM, 0.12, accuracy: 0.0005)
+    XCTAssertEqual(rect.halfWidthM, 0.08, accuracy: 0.0005)
+    XCTAssertEqual(remainder(rect.rotationRad - 0.4, .pi), 0, accuracy: 0.01)
+    XCTAssertEqual(rect.areaM2, 4 * 0.12 * 0.08 - (4 - .pi) * 0.03 * 0.03, accuracy: 2e-5)
+    let raised = RimOutline(radiiM: [Double](repeating: 0.1, count: 8), risesM: [0, 0.01, 0.02, 0.01, 0, 0.01, 0.02, 0.01])
+    XCTAssertEqual(raised.riseM(towardRad: .pi / 2), 0.02, accuracy: 1e-12)
+    XCTAssertEqual(raised.riseM(atOffset: SIMD2(0, 0.05)), 0.02 * pow(0.5, 4), accuracy: 1e-12)
+    XCTAssertFalse(raised.isLevel)
+    // Re-centering a circle drawn about an off-center point.
+    let off = SIMD2(0.01, -0.02)
+    let radii = (0..<72).map { k -> Double in
+      // Distance from `off` to the circle of radius 0.1 about the origin, toward angle k.
+      let u = SIMD2(cos(2 * Double.pi * Double(k) / 72), sin(2 * Double.pi * Double(k) / 72)), b = simd_dot(off, u)
+      return -b + (b * b - simd_length_squared(off) + 0.01).squareRoot()
+    }
+    let (center, recentered, _) = EdgeRimFitter.recenter(start: off, radii: radii, heights: [Double](repeating: 0.02, count: 72))
+    XCTAssertLessThan(simd_length(center), 0.0005)
+    XCTAssertEqual(recentered.max()!, 0.1, accuracy: 0.0005)
+    XCTAssertEqual(recentered.min()!, 0.1, accuracy: 0.0005)
+  }
+
   func testEdgeFitKeepsRoundPlatesRound() throws {
     let plate = DishImageScene(radiusM: 0.13, rimHeightM: 0.02, wellRadiusM: 0.09, food: (SIMD2(0.02, -0.01), 0.045))
     XCTAssertNil(try fit(plate, seedOffset: SIMD3(0.03, 0, -0.02)).rim.outline)

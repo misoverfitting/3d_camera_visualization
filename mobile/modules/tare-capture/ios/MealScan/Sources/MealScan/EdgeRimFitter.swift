@@ -60,17 +60,27 @@ public struct EdgeRimFitter {
     let prepared = views.map { PreparedView($0, config: config, frame: frame) }
     let coarse = vote(prepared, frame: frame, seed: seed)
     let refined = coarse.map { refine(prepared, frame: frame, from: $0.params) }
+    var best: EdgeRimFit
     if config.fitNonRound, let outline = fitOutline(prepared, frame: frame, seed: seed),
        outline.support > (refined?.support ?? 0) + config.nonRoundSupportMargin {
-      return .success(rimFit(outline, frame: frame, viewCount: views.count))
+      best = rimFit(outline, frame: frame, viewCount: views.count)
+    } else {
+      guard let coarse, let refined else { return .failure(.insufficientKeypoints) }
+      let p = refined.params
+      let rim = RimEstimate(
+        centerWorld: frame.world(SIMD2(p[0], p[1]), heightM: p[3]), radiusM: p[2], heightM: p[3],
+        radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0,
+        method: .orbitEdges, viewCount: views.count, confidence: refined.support)
+      best = EdgeRimFit(rim: rim, voteScore: coarse.score, edgeSupport: refined.support)
     }
-    guard let coarse, let refined else { return .failure(.insufficientKeypoints) }
-    let p = refined.params
-    let rim = RimEstimate(
-      centerWorld: frame.world(SIMD2(p[0], p[1]), heightM: p[3]), radiusM: p[2], heightM: p[3],
-      radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0,
-      method: .orbitEdges, viewCount: views.count, confidence: refined.support)
-    return .success(EdgeRimFit(rim: rim, voteScore: coarse.score, edgeSupport: refined.support))
+    if config.fitFreeform, let free = fitFreeform(prepared, frame: frame, from: best.rim),
+       free.support >= free.startSupport + config.freeformSupportMargin, free.maxChangeM >= config.freeformMinChangeM,
+       free.solidity >= config.freeformMinSolidity {
+      var fit = rimFit(free, frame: frame, viewCount: views.count)
+      fit.voteScore = best.voteScore
+      best = fit
+    }
+    return .success(best)
   }
 
   // MARK: Vote
