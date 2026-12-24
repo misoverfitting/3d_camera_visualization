@@ -64,13 +64,13 @@ final class FieldScanRimTests: XCTestCase {
   /// Ilya's scans of 2026-12-22 against his tape measurements (largest diameter, height of
   /// the outer lip above the table, inches). Prints a table and overlays; no assertions yet.
   /// Scans are paired with his labels by what the photos show (his list is not in scan
-  /// order); awaiting his confirmation, and a re-measure of the speckled bowl.
+  /// order). The speckled bowl was re-measured at 9.9-10 in (first 8.5 in).
   func testIlyaPlates() throws {
     let scans: [(String, String, Double, Double)] = [
       ("20261222-170730", "normal white plate", 11.9, 1.1), ("20261222-170951", "colorful bowl", 6.5, 3.8),
       ("20261222-171135", "blue bowl", 5.9, 3.3), ("20261222-171317", "colorful mid plate", 8, 2.15),
       ("20261222-171449", "small plate", 8, 0.9), ("20261222-171609", "nice plate", 10.5, 1),
-      ("20261222-171724", "larger white bowl", 8.5, 1.5)]
+      ("20261222-171724", "larger white bowl", 9.95, 1.5)]
     let out = ProcessInfo.processInfo.environment["FIELD_OVERLAYS"]
     for (scan, name, dIn, hIn) in scans {
       let (views, table, seed, photos) = try loadFull("ilya/FoodScans/" + scan)
