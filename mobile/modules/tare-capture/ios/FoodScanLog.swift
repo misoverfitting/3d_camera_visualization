@@ -150,7 +150,7 @@ enum FoodScanLog {
   }
 
   static func saveOrbit(folder name: String, frames: [OrbitFrame], table: Plane, rim: RimEstimate,
-                        lidarRim: RimReference?, surfaceHeightM: Double) {
+                        lidarRim: RimReference?, surfaceHeightM: Double, tableCheckM: Double? = nil) {
     let folder = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("orbit", isDirectory: true)
     guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return }
     func matrix(_ m: simd_double4x4) -> [Double] { (0..<4).flatMap { c in (0..<4).map { r in m[c][r] } } }
@@ -184,6 +184,9 @@ enum FoodScanLog {
       "rim": rimJSON(rim),
       "surfaceHeightM": surfaceHeightM,
     ]
+    // The table plane above was moved this far from the tracked one by the photo check
+    // (MealScan TableHeightCheck); the tracked plane is `table` minus this along its normal.
+    if let tableCheckM { json["tableCheckM"] = tableCheckM }
     // Camera-only rim against the LiDAR rim on the same capture (tare_impl.md §4 validation).
     // The LiDAR reference fits a circle, so it only checks round rims.
     if let lidarRim, rim.isRound {

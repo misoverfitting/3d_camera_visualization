@@ -265,6 +265,23 @@ final class OrbitTests: XCTestCase {
     XCTAssertEqual(recentered.min()!, 0.1, accuracy: 0.0005)
   }
 
+  func testTableCheckFindsTheRealTable() throws {
+    // The tracked plane is 12 mm above (then 9 mm below) the real table; the photos say so.
+    let bowl = DishImageScene(radiusM: 0.09, rimHeightM: 0.05, wellRadiusM: 0.075)
+    var noise = GaussianNoise(seed: 3)
+    let views = Self.orbit().map { EdgeView(keyframe: $0, image: bowl.render($0, noise: &noise)) }
+    for offset in [0.012, -0.009] {
+      let tracked = Synthetic.table.offset(byM: offset)
+      let rim = RimEstimate(centerWorld: Synthetic.dishCenter + 0.05 * Synthetic.table.normalWorld, radiusM: 0.09, heightM: 0.05 - offset,
+                            radiusUncertaintyM: nil, heightUncertaintyM: nil, rmsResidualPx: 0, method: .orbitEdges, viewCount: views.count, confidence: 1)
+      let check = try XCTUnwrap(TableHeightCheck.measure(views, tablePlane: tracked, rim: rim))
+      XCTAssertEqual(check.offsetM, -offset, accuracy: 0.0015)
+      let (table, corrected) = TableHeightCheck.corrected(tablePlane: tracked, rim: rim, by: check)
+      XCTAssertEqual(corrected.heightM, 0.05, accuracy: 0.0015)
+      XCTAssertEqual(table.signedDistanceM(Synthetic.dishCenter), 0, accuracy: 0.0015)
+    }
+  }
+
   func testEdgeFitKeepsRoundPlatesRound() throws {
     let plate = DishImageScene(radiusM: 0.13, rimHeightM: 0.02, wellRadiusM: 0.09, food: (SIMD2(0.02, -0.01), 0.045))
     XCTAssertNil(try fit(plate, seedOffset: SIMD3(0.03, 0, -0.02)).rim.outline)

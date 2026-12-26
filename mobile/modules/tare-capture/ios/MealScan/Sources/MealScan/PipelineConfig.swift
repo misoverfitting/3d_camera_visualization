@@ -216,12 +216,34 @@ public struct PipelineConfig: Sendable {
     public init() {}
   }
 
+  /// Where the table really is, from the orbit photos (TableHeightCheck.swift).
+  public struct TableCheck: Sendable {
+    /// Heights tried either side of the tracked table plane, and the step. Source: on Ilya's
+    /// non-LiDAR scans (2026-12-22) the tracked plane was 5-19 mm off.
+    public var rangeM = 0.04
+    public var stepM = 0.002
+    /// Table points sampled in a ring around the dish, from `innerGapM` to `outerGapM`
+    /// beyond the rim. Source: initial guess; clear of the dish's foot and shadow.
+    public var points = 4000
+    public var innerGapM = 0.03
+    public var outerGapM = 0.16
+    /// A point counts only where at least this many photos see it at every height tried.
+    public var minViews = 5
+    public var minPoints = 300
+    /// The best height must score at most this fraction of the median score over the range,
+    /// and not lie at either end of it; otherwise the table has too little texture to tell.
+    /// Source: Ilya's scans, whose clearest-to-faintest minima are 0.72 to 0.94.
+    public var maxMinimumFraction = 0.97
+    public init() {}
+  }
+
   public var keyframes = Keyframes()
   public var rim = Rim()
   public var lidar = Lidar()
   public var orbit = Orbit()
   public var edgeRim = EdgeRim()
   public var probe = Probe()
+  public var tableCheck = TableCheck()
 
   public init() {}
 }

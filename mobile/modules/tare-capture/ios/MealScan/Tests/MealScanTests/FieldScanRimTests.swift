@@ -117,4 +117,62 @@ final class FieldScanRimTests: XCTestCase {
       }
     }
   }
+
+  /// The table check moves the tracked plane to the real floor, which fixes the lip heights
+  /// (they were 8-17 mm off). The speckled bowl is left out until Ilya re-measures its height
+  /// (its first diameter was 1.5 in off); its photos show too little table to check anyway.
+  func testTableCheckFixesLipHeights() throws {
+    let scans: [(String, Double)] = [("20261222-170730", 1.1), ("20261222-170951", 3.8), ("20261222-171135", 3.3),
+      ("20261222-171317", 2.15), ("20261222-171449", 0.9), ("20261222-171609", 1), ("20261222-171724", 1.5)]
+    var errors: [Double] = []
+    for (scan, hIn) in scans {
+      let (views, table, seed) = try load("ilya/FoodScans/" + scan)
+      let fit = try EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed).get()
+      if ProcessInfo.processInfo.environment["TABLE_CURVES"] != nil {
+        var c = PipelineConfig.TableCheck(); c.maxMinimumFraction = 2; c.minPoints = 1
+        if let r = TableHeightCheck.measure(views, tablePlane: table, rim: fit.rim, config: c) {
+          print("CURVE \(scan) \(r.pointsUsed) pts " + r.scores.enumerated().filter { $0.offset % 2 == 0 }.map { String(format: "%+.0f:%.2f", 1000 * $0.element.heightM, $0.element.score) }.joined(separator: " "))
+        } else { print("CURVE \(scan) none") }
+      }
+      guard let check = TableHeightCheck.measure(views, tablePlane: table, rim: fit.rim) else {
+        // The speckled bowl filled the photos: too little table seen from enough of them.
+        XCTAssertEqual(scan, "20261222-171724", "no table check")
+        print("TABLE \(scan) not enough table in view; plane kept")
+        continue
+      }
+      let (_, rim) = TableHeightCheck.corrected(tablePlane: table, rim: fit.rim, by: check)
+      let truth = hIn * 25.4, error = 1000 * rim.topHeightM - truth
+      print(String(format: "TABLE %@ floor %+5.1f mm (%d points, minimum %.2f of median) | lip %5.1f -> %5.1f mm vs %5.1f (error %+5.1f -> %+5.1f)",
+                   scan, 1000 * check.offsetM, check.pointsUsed, check.minimumFraction, 1000 * fit.rim.topHeightM, 1000 * rim.topHeightM,
+                   truth, 1000 * fit.rim.topHeightM - truth, error))
+      if scan != "20261222-171724" { errors.append(abs(error)); XCTAssertLessThan(abs(error), 6, scan) }
+    }
+    if !errors.isEmpty { print(String(format: "TABLE mean |error| %.1f mm over %d dishes", errors.reduce(0, +) / Double(errors.count), errors.count)) }
+  }
+
+  /// Diagnostic (HEIGHT_PROFILE=1): best circle edge support at each rim height.
+  func testIlyaHeightProfile() throws {
+    guard ProcessInfo.processInfo.environment["HEIGHT_PROFILE"] != nil else { throw XCTSkip("diagnostic") }
+    let scans: [(String, Double, Double)] = [("20261222-170730", 11.9, 1.1), ("20261222-170951", 6.5, 3.8), ("20261222-171135", 5.9, 3.3),
+      ("20261222-171317", 8, 2.15), ("20261222-171449", 8, 0.9), ("20261222-171609", 10.5, 1), ("20261222-171724", 9.95, 1.5)]
+    for (scan, dIn, hIn) in scans {
+      let (views, table, seed) = try load("ilya/FoodScans/" + scan)
+      let fitter = EdgeRimFitter(), frame = PlaneFrame(table)
+      let prepared = views.map { PreparedView($0, config: fitter.config, frame: frame) }
+      let fit = try fitter.fit(views, tablePlane: table, seedWorld: seed).get()
+      let c0 = frame.coordinates(fit.rim.centerWorld)
+      var line = String(format: "PROFILE %@ true %.0f/%.0f fit %.0f/%.0f |", scan, dIn * 25.4, hIn * 25.4, 2000 * fit.rim.radiusM, 1000 * fit.rim.heightM)
+      for hMm in stride(from: 0.0, through: 110, by: 5) {
+        let h = hMm / 1000
+        // Start from the radius that keeps the fitted rim's overhead projection (top views constrain r/(depth)).
+        let r0 = fit.rim.radiusM
+        let best = Numerics.nelderMead(initial: [c0.x, c0.y, r0], steps: [0.004, 0.004, 0.006], maxEvaluations: 200) { p in
+          guard p[2] > 0.03, p[2] < 0.25 else { return 1 }
+          return -fitter.outlineSupport(prepared, frame: frame, outline: .circle(radiusM: p[2]), center: SIMD2(p[0], p[1]), heightM: h, samples: 96)
+        }
+        line += String(format: " %3.0f:%.2f/%3.0f", hMm, -best.value, 2000 * best.params[2])
+      }
+      print(line)
+    }
+  }
 }

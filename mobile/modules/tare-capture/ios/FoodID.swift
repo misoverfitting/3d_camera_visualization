@@ -182,7 +182,7 @@ extension TareCaptureView {
     emit("Identifying the food…")
     let token = Bundle.main.object(forInfoDictionaryKey: "TareApiToken") as? String
     let generation = demo.generation, context = demo.ciContext
-    let orbit = demo.orbit, lidarRim = demo.lidar
+    let orbit = demo.orbit, lidarRim = demo.lidar, tableCheckM = demo.tableCheckM
     let surfaceHeightM = Numerics.percentile(demo.spots.map(\.surfaceHeightM), 0.5) ?? PipelineConfig.Probe().fallbackSurfaceHeightM
 
     func finish(_ result: Result<[FoodItem], Error>, dish: [(String, Double)] = [], saved: String? = nil) {
@@ -227,7 +227,7 @@ extension TareCaptureView {
             FoodScanLog.saveGeometry(folder: saved, keyframe: photo.keyframe, crop: crop, table: table, rim: rim,
                                      surfaceHeightM: surfaceHeightM, scan: scan)
             FoodScanLog.saveOrbit(folder: saved, frames: orbit, table: table, rim: rim, lidarRim: lidarRim,
-                                  surfaceHeightM: surfaceHeightM)
+                                  surfaceHeightM: surfaceHeightM, tableCheckM: tableCheckM)
           }
           let items = scan.items.enumerated().compactMap { index, result -> FoodItem? in
             let points = result.points.compactMap { lift($0, crop) }
