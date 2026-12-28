@@ -24,7 +24,9 @@ final class FieldScanRimTests: XCTestCase {
     let json = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     func vector(_ v: Any?) throws -> SIMD3<Double> { let a = try XCTUnwrap(v as? [Double]); return SIMD3(a[0], a[1], a[2]) }
     let t = try XCTUnwrap(json["table"] as? [String: Any]), rim = try XCTUnwrap(json["rim"] as? [String: Any])
-    let table = Plane(pointWorld: try vector(t["point"]), normalWorld: try vector(t["normal"]))
+    // Scans fitted with the table check saved the moved plane; start from the tracked one.
+    let saved = Plane(pointWorld: try vector(t["point"]), normalWorld: try vector(t["normal"]))
+    let table = saved.offset(byM: -((json["tableCheckM"] as? Double) ?? 0))
     let views = try XCTUnwrap(json["frames"] as? [[String: Any]]).map { f -> EdgeView in
       let k = f["intrinsics"] as! [String: Double], m = f["worldFromCamera"] as! [Double]
       let pose = simd_double4x4(columns: (SIMD4(m[0], m[1], m[2], m[3]), SIMD4(m[4], m[5], m[6], m[7]),
@@ -142,12 +144,35 @@ final class FieldScanRimTests: XCTestCase {
       }
       let (_, rim) = TableHeightCheck.corrected(tablePlane: table, rim: fit.rim, by: check)
       let truth = hIn * 25.4, error = 1000 * rim.topHeightM - truth
-      print(String(format: "TABLE %@ floor %+5.1f mm (%d points, minimum %.2f of median) | lip %5.1f -> %5.1f mm vs %5.1f (error %+5.1f -> %+5.1f)",
-                   scan, 1000 * check.offsetM, check.pointsUsed, check.minimumFraction, 1000 * fit.rim.topHeightM, 1000 * rim.topHeightM,
+      print(String(format: "TABLE %@ floor %+5.1f mm (%d points, %d/%d sectors agree, minimum %.2f of median) | lip %5.1f -> %5.1f mm vs %5.1f (error %+5.1f -> %+5.1f)",
+                   scan, 1000 * check.offsetM, check.pointsUsed, check.sectorsAgreeing, check.sectorsUsed, check.minimumFraction, 1000 * fit.rim.topHeightM, 1000 * rim.topHeightM,
                    truth, 1000 * fit.rim.topHeightM - truth, error))
       if scan != "20261222-171724" { errors.append(abs(error)); XCTAssertLessThan(abs(error), 6, scan) }
     }
     if !errors.isEmpty { print(String(format: "TABLE mean |error| %.1f mm over %d dishes", errors.reduce(0, +) / Double(errors.count), errors.count)) }
+  }
+
+  /// Morgan's LiDAR phone with the camera-only debug switch (2026-12-28): the same bowl empty
+  /// and with fried rice, on a wood table with clutter (and, in the rice scan, the table edge
+  /// and floor below) in the ring. LiDAR depth recorded on the same frames gives the truth:
+  /// the table's offset from the tracked plane (median LiDAR height 3-16 cm beyond the rim)
+  /// and the lip above it (98th percentile of LiDAR heights inside the rim).
+  func testTableCheckAgainstLidar() throws {
+    let scans: [(String, Double, Double)] = [("20261228-170247", 0.0048, 0.0430), ("20261228-170729", -0.0048, 0.0457)]
+    for (scan, lidarFloor, lidarLip) in scans {
+      let (views, table, seed) = try load("morgan/pull-20261228/" + scan)
+      let fit = try EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed).get()
+      let check = TableHeightCheck.measure(views, tablePlane: table, rim: fit.rim)
+      let rim = check.map { TableHeightCheck.corrected(tablePlane: table, rim: fit.rim, by: $0).1 } ?? fit.rim
+      print(String(format: "LIDAR %@ check %@ (LiDAR %+.1f) | lip %.1f mm, LiDAR %.1f above its floor (error %+.1f)", scan,
+                   check.map { String(format: "%+.1f mm, %d/%d sectors", 1000 * $0.offsetM, $0.sectorsAgreeing, $0.sectorsUsed) } ?? "declined",
+                   1000 * lidarFloor, 1000 * rim.topHeightM, 1000 * lidarLip, 1000 * (rim.topHeightM + (check == nil ? -lidarFloor : 0) - lidarLip)))
+      if let check { XCTAssertEqual(check.offsetM, lidarFloor, accuracy: 0.006, scan) }
+      // A round bowl stays round (the free-form outline only added noise), and the lip lands
+      // within 5 mm of LiDAR's.
+      XCTAssertFalse(fit.rim.outline?.isFreeform ?? false, scan)
+      XCTAssertEqual(rim.topHeightM + (check == nil ? -lidarFloor : 0), lidarLip, accuracy: 0.005, scan)
+    }
   }
 
   /// Diagnostic (HEIGHT_PROFILE=1): best circle edge support at each rim height.

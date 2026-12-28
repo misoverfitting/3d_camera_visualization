@@ -198,7 +198,9 @@ extension TareCaptureView {
         }
         let (scan, _) = try Self.identifyOnDevice(photo: photo, crop: crop, upright: upright, rim: rim, table: table,
                                                   surfaceHeightM: surfaceHeightM, classifier: classifier, context: context)
-        let end = scan.items.compactMap { item -> LeftoverMatcher.Seen? in
+        // No one reviews the end photo, and a cleared plate is the usual sight: items that look
+        // like bare plate are not leftovers (on LiDAR phones flat ones are already dropped).
+        let end = scan.items.filter { !$0.maybeBarePlate }.compactMap { item -> LeftoverMatcher.Seen? in
           let points = item.points.compactMap {
             FoodPointLifter.lift(crop.sensorPixel(normalized: $0), keyframe: keyframe, rim: rim, tablePlane: table,
                                  surfaceHeightM: surfaceHeightM, reach: Self.foodReach)

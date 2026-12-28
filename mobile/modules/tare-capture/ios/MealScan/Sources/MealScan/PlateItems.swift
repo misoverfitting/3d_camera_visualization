@@ -50,6 +50,13 @@ public enum PlateItems {
     public var maxClusters = 4
     /// A cluster is split off only when it cuts the color spread by at least this much.
     public var clusterGain = 0.25
+    /// A segmenter region is bare plate unless at least this fraction of it differs from the
+    /// plate in color or texture. Source: see `droppingBarePlate` and its field test.
+    public var minUnlikePlateFraction = 0.25
+    /// A region that looks like bare plate is dropped when LiDAR puts its top less than this
+    /// above the plate surface (an empty bowl read 0 mm; mashed potato that looked like plate
+    /// 7 mm, sour cream in a white ramekin 23 mm). Without LiDAR it is kept and flagged.
+    public var maxBarePlateHeightM = 0.004
     public init() {}
   }
 
@@ -76,16 +83,16 @@ public enum PlateItems {
     return out
   }
 
-  /// Food items inside `interior`. `ring` marks pixels that are almost surely bare plate
-  /// (a band just inside the rim) and sets the plate's color and texture.
-  public static func segment(_ image: RGBImage, interior: [Bool], ring: [Bool], config: Config = .init()) -> [ItemRegion] {
+  /// Pixels inside `area` that differ from the bare plate in color or texture, and the image
+  /// in CIELAB. `ring` marks pixels that are almost surely bare plate (a band just inside the
+  /// rim) and sets the plate's color and texture. Nil when the ring is too small to tell.
+  public static func unlikePlate(_ image: RGBImage, area: [Bool], ring: [Bool], config: Config = .init()) -> (mask: [Bool], lab: [SIMD3<Double>])? {
     let w = image.widthPx, h = image.heightPx, n = w * h
-    precondition(interior.count == n && ring.count == n)
+    precondition(area.count == n && ring.count == n)
     let lab = labImage(image)
     let texture = textureImage(lab, w, h)
     let ringIdx = (0..<n).filter { ring[$0] }
-    let interiorArea = interior.reduce(0) { $0 + ($1 ? 1 : 0) }
-    guard ringIdx.count >= 20, interiorArea >= 100 else { return [] }
+    guard ringIdx.count >= 20 else { return nil }
 
     let plate = SIMD3(median(ringIdx.map { lab[$0].x }), median(ringIdx.map { lab[$0].y }), median(ringIdx.map { lab[$0].z }))
     let ringTexture = ringIdx.map { texture[$0] }
@@ -95,7 +102,7 @@ public enum PlateItems {
     let weight = SIMD3(config.lightnessWeight, 1, 1)
 
     var food = [Bool](repeating: false, count: n), textured = [Bool](repeating: false, count: n)
-    for i in 0..<n where interior[i] {
+    for i in 0..<n where area[i] {
       food[i] = simd_length((lab[i] - plate) * weight) > config.colorThreshold
       textured[i] = texture[i] > textureLimit
     }
@@ -104,7 +111,16 @@ public enum PlateItems {
     textured = dilate(erode(erode(textured, w, h), w, h), w, h)
     for i in 0..<n where textured[i] { food[i] = true }
     food = open(close(food, w, h, 1), w, h, 2)
-    for i in 0..<n where !interior[i] { food[i] = false }
+    for i in 0..<n where !area[i] { food[i] = false }
+    return (food, lab)
+  }
+
+  /// Food items inside `interior` (see `unlikePlate`), split by color clusters.
+  public static func segment(_ image: RGBImage, interior: [Bool], ring: [Bool], config: Config = .init()) -> [ItemRegion] {
+    let w = image.widthPx, h = image.heightPx, n = w * h
+    let interiorArea = interior.reduce(0) { $0 + ($1 ? 1 : 0) }
+    guard interiorArea >= 100, let (food, lab) = unlikePlate(image, area: interior, ring: ring, config: config) else { return [] }
+    let weight = SIMD3(config.lightnessWeight, 1, 1)
 
     let foodIdx = (0..<n).filter { food[$0] }
     let minArea = max(12, Int(config.minItemFraction * Double(interiorArea)))
@@ -133,6 +149,25 @@ public enum PlateItems {
       }
     }
     return regions.sorted { $0.areaPx > $1.areaPx }
+  }
+
+  /// The learned segmenter calls some bare plate food: an empty white bowl came back as
+  /// "ice cream" over 64% of its interior (Morgan, 2026-12-28). A region is kept only when
+  /// enough of it differs from the bare plate in color or texture (`unlikePlate`).
+  /// Returns the regions kept and, for each region given, the fraction unlike the plate (nil
+  /// when the ring is too small to tell, and then every region is kept).
+  public static func droppingBarePlate(_ regions: [ItemRegion], image: RGBImage, ring: [Bool],
+                                       config: Config = .init()) -> (kept: [ItemRegion], unlike: [Double]?) {
+    guard let first = regions.first else { return ([], []) }
+    var area = [Bool](repeating: false, count: first.mask.count)
+    for region in regions { for (i, on) in region.mask.enumerated() where on { area[i] = true } }
+    guard let (food, _) = unlikePlate(image, area: area, ring: ring, config: config) else { return (regions, nil) }
+    let unlike = regions.map { region -> Double in
+      var on = 0, total = 0
+      for (i, inside) in region.mask.enumerated() where inside { total += 1; if food[i] { on += 1 } }
+      return total > 0 ? Double(on) / Double(total) : 0
+    }
+    return (zip(regions, unlike).filter { $0.1 >= config.minUnlikePlateFraction }.map(\.0), unlike)
   }
 
   /// Items from a learned segmenter's per-pixel labels (0 = not food, else a food class):

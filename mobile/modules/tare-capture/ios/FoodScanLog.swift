@@ -56,11 +56,17 @@ enum FoodScanLog {
         ["index": i, "color": FoodState.palette[i % FoodState.palette.count].1,
          "box": [region.box.x, region.box.y, region.box.z, region.box.w], "areaFraction": region.areaFraction,
          "top": ranked(region.topK), "classifierTop": ranked(region.classifierTopK), "points": region.points.map { [$0.x, $0.y] },
-         "segmenterClass": region.segmenterClass as Any]
+         "segmenterClass": region.segmenterClass as Any, "unlikePlate": region.unlikePlate as Any]
+      }
+      // Dropped as bare plate (look like the plate, no LiDAR height): not shown.
+      json["barePlateItems"] = scan.barePlateItems.map { item -> [String: Any] in
+        ["label": item.label, "confidence": item.confidence, "regions": item.regions,
+         "heightCm": (item.measurement?.heightM).map { $0 * 100 } as Any]
       }
       json["items"] = scan.items.enumerated().map { i, item -> [String: Any] in
         var row: [String: Any] = ["index": i, "label": item.label, "category": item.category, "confidence": item.confidence,
                                   "points": item.points.count, "regions": item.regions, "top": ranked(item.topK)]
+        if item.maybeBarePlate { row["maybeBarePlate"] = true }
         if let n = FoodNutrition.per100g(item.label) { row["per100g"] = n.json }
         if let m = item.measurement {
           row.merge(m.json) { $1 }
