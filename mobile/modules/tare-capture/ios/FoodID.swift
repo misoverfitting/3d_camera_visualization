@@ -45,6 +45,8 @@ struct FoodItem {
   var scanIndex: Int?
   /// The model's label when the user changed it.
   var predicted: String?
+  /// Looks like bare plate and there was no LiDAR height to say otherwise.
+  var maybeBarePlate = false
 }
 
 /// Per-100 g values for item labels (Assets/nutrition_per100g.json, ml/foodclass/nutrition_table.py).
@@ -99,6 +101,7 @@ struct FoodState {
       var row: [String: Any] = ["label": item.label, "category": item.category, "confidence": item.confidence,
        "color": Self.palette[item.colorIndex % Self.palette.count].1, "points": item.points.count,
        "alternatives": item.alternatives, "corrected": item.predicted != nil]
+      if item.maybeBarePlate { row["maybeBarePlate"] = true }
       if let n = FoodNutrition.per100g(item.label) { row["per100g"] = n.json }
       if let m = item.measurement {
         row.merge(m.json) { $1 }
@@ -234,7 +237,7 @@ extension TareCaptureView {
             guard !points.isEmpty else { return nil }
             return FoodItem(label: result.label, category: result.category, confidence: result.confidence, colorIndex: index,
                             points: points, alternatives: result.topK.dropFirst().map(\.0),
-                            measurement: result.measurement, scanIndex: index)
+                            measurement: result.measurement, scanIndex: index, maybeBarePlate: result.maybeBarePlate)
           }
           finish(.success(items), dish: scan.dish, saved: saved)
         } catch {
@@ -293,6 +296,19 @@ extension TareCaptureView {
         grid: scan.mask(of: scan.items[i]), gridW: scan.gridW, gridH: scan.gridH, crop: crop, keyframe: photo.keyframe,
         tablePlane: table, rim: rim, surfaceHeightM: surfaceHeightM)
     }
+    // Items that look like bare plate: dropped when LiDAR finds them flat (an empty plate, at
+    // the start or end of a meal), kept when it finds height (white food on a white plate).
+    // Without LiDAR they stay, flagged for the user.
+    let maxHeight = PlateItems.Config().maxBarePlateHeightM
+    var kept: [LocalFoodResult] = []
+    for var item in scan.items {
+      if item.maybeBarePlate, let height = item.measurement?.heightM {
+        if height < maxHeight { scan.barePlateItems.append(item); continue }
+        item.maybeBarePlate = false
+      }
+      kept.append(item)
+    }
+    scan.items = kept
     return (scan, image)
   }
 

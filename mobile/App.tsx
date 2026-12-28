@@ -11,7 +11,7 @@ type Meal = { phase: 'off' | 'waitingStart' | 'eating' | 'endPhoto' | 'measuring
 type MealResult = { eatenG: number; kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; cleanPlate: boolean; unknownG: number; items: { label: string; eatenG: number; fractionLeft: number; kcalLow?: number; kcalHigh?: number; fatG?: number; proteinG?: number }[] };
 type FoodSource = 'on-device' | 'claude';
 type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; source?: FoodSource; model?: string; dish?: { label: string; confidence: number; alternatives: string[]; corrected?: boolean }; saved?: string; savedCount?: number; items: FoodItem[] };
-type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number; per100g?: Per100g };
+type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number; per100g?: Per100g; maybeBarePlate?: boolean };
 type Per100g = { kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; text: string; proxy?: boolean; assumedRange?: boolean };
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
 type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; cameraOnly: boolean; onStatus: (event: { nativeEvent: Status }) => void };
@@ -191,6 +191,7 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
       </View>
       {item.per100g ? <Text style={styles.copy}>{item.per100g.text}{item.per100g.proxy ? ' (closest match)' : ''}</Text> : null}
       {item.areaCm2 != null ? <Text style={styles.small}>{sizeText(item)}</Text> : null}
+      {item.maybeBarePlate && !item.corrected ? <Text style={styles.small}>This may be bare plate. Tap Not food if nothing is there.</Text> : null}
       {item.corrected ? null : <Chips options={item.alternatives ?? []} onPick={label => correct(i, label)} onRemove={() => correct(i, null)} />}
     </View>)}
     {ready && approved && food?.phase !== 'working' ? <Button title={food?.items.length ? 'Identify again' : 'Identify food'} onPress={() => identifyThenProbe(source)} /> : null}

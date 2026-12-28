@@ -24,6 +24,9 @@ struct LocalFoodResult {
   var regions: [Int] = []
   /// Size on the plate (FoodID.swift fills it in).
   var measurement: ItemMeasurement?
+  /// Every region looks like the bare plate in color and texture (PlateItems.droppingBarePlate):
+  /// probably plate the segmenter called food, unless LiDAR finds height (FoodID.swift).
+  var maybeBarePlate = false
 }
 
 /// Everything one identification saw, kept for the field log (FoodScanLog.swift).
@@ -40,10 +43,14 @@ struct LocalFoodScan {
     var segmenterClass: String?
     /// Region mask on the analysis grid (`LocalFoodScan.gridW` x `gridH`).
     var mask: [Bool]
+    /// Fraction of the region unlike the bare plate in color or texture; nil when not checked.
+    var unlikePlate: Double?
   }
   var gridW = 0, gridH = 0
   /// Regions merged by label: what the app shows.
   var items: [LocalFoodResult] = []
+  /// Items dropped as bare plate (look like the plate and LiDAR found no height), for the log.
+  var barePlateItems: [LocalFoodResult] = []
   /// Every region the segmenter proposed, before merging, in segmenter order.
   var regions: [Region] = []
   /// Best Food-101 dish classes for the whole plate.
@@ -199,12 +206,15 @@ final class LocalFoodClassifier {
     var scan = LocalFoodScan()
     scan.gridW = w; scan.gridH = h
     let found: [ItemRegion]
+    var unlikePlate: [Double]?
     var segProbs: LocalFoodSegmenter.ClassProbs?
     if let segmenter = LocalFoodSegmenter.shared {
       let out = try segmenter.run(image, widthPx: w, heightPx: h)
       segProbs = out.probs
       scan.fusedWithSegmenter = out.probs != nil
       found = PlateItems.regions(labels: out.labels, widthPx: w, heightPx: h, interior: inside, reach: searched)
+      // The segmenter calls some bare plate food (white plates as ice cream or milk).
+      unlikePlate = PlateItems.droppingBarePlate(found, image: RGBImage(widthPx: w, heightPx: h, rgba: rgba), ring: bare).unlike
       scan.itemFinder = "segmenter \(segmenter.version)"
     } else {
       found = PlateItems.segment(RGBImage(widthPx: w, heightPx: h, rgba: rgba), interior: inside, ring: bare)
@@ -227,7 +237,7 @@ final class LocalFoodClassifier {
     }
 
     var results: [LocalFoodResult] = []
-    for region in found {
+    for (regionIndex, region) in found.enumerated() {
       guard let crop = itemCrop(full, region: region, context: context) else { continue }
       var top: [(String, Double)], own: [(String, Double)]
       if let fusion, let p = try probabilities(crop) {
@@ -239,12 +249,18 @@ final class LocalFoodClassifier {
       }
       scan.regions.append(.init(box: region.box, areaFraction: Double(region.areaPx) / Double(insideCount),
                                 topK: top, classifierTopK: own, points: region.points, crop: crop,
-                                segmenterClass: LocalFoodSegmenter.shared?.className(region.classIndex), mask: region.mask))
+                                segmenterClass: LocalFoodSegmenter.shared?.className(region.classIndex), mask: region.mask,
+                                unlikePlate: unlikePlate?[regionIndex]))
       guard let best = top.first else { continue }
       results.append(LocalFoodResult(label: best.0, category: categories[best.0] ?? "other", confidence: best.1, topK: top, points: region.points,
                                      regions: [scan.regions.count - 1]))
     }
     scan.items = Self.mergeSameLabel(results)
+    let minUnlike = PlateItems.Config().minUnlikePlateFraction
+    for i in scan.items.indices {
+      let fractions = scan.items[i].regions.map { scan.regions[$0].unlikePlate }
+      scan.items[i].maybeBarePlate = !fractions.isEmpty && fractions.allSatisfy { ($0 ?? 1) < minUnlike }
+    }
     scan.overlay = overlay(full, regions: found, searched: searched, bare: bare, widthPx: w, heightPx: h, context: context)
     return scan
   }
