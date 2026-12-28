@@ -35,6 +35,8 @@ final class PlateDemo {
   var tableOffsetM = 0.0
   /// How far the photo check moved the table plane to the real table (camera-only phones).
   var tableCheckM: Double?
+  /// Debug switch (LiDAR phones): fit as a camera-only phone. Survives restarts.
+  var cameraOnly = false
   var taps: [SIMD3<Double>] = []
   var selector: OrbitSelector?
   var views: [EdgeView] = []
@@ -88,6 +90,7 @@ final class PlateDemo {
     out["tableSet"] = table != nil
     out["tableOffsetMm"] = tableOffsetM * 1000
     if let tableCheckM { out["tableCheckMm"] = tableCheckM * 1000 }
+    if cameraOnly { out["cameraOnly"] = true }
     out["setupStep"] = table == nil ? "table" : (stage == .idle ? "plate" : "capture")
     out["coveredCellsByBand"] = selector?.coveredCellsByBand ?? []
     out["rejections"] = rejectionCounts
@@ -303,6 +306,7 @@ extension TareCaptureView {
     let useMeasuredSurface = usesMeasuredSurfaceDepth
     let cloudSnapshot = { [cloud] in cloud.points(minCount: 3) }
     demo.fitQueue.async { [weak self, depthQueue] in
+      let trackedTable = table
       var table = table
       var result = EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed)
       // Without LiDAR the tracked table plane can be a centimetre or two off, and every height
@@ -318,7 +322,7 @@ extension TareCaptureView {
       let supported = ((try? result.get().edgeSupport) ?? 0) >= minSupport
       // The LiDAR reference fits a circle: skip it for square and oval dishes.
       let lidar = final ? rim.flatMap { rim in rim.isRound ? rim : nil }.flatMap { rim in
-        LidarRimReference().estimate(keyframes: views.map(\.keyframe), tablePlane: table,
+        LidarRimReference().estimate(keyframes: views.map(\.keyframe), tablePlane: trackedTable,
                                      approximateCenterWorld: rim.centerWorld, searchRadiusM: rim.radiusM * 1.3 + 0.03)
       } : nil
       depthQueue.async {

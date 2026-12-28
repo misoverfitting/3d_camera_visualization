@@ -76,6 +76,7 @@ public class TareCaptureModule: Module {
       Prop("resetToken") { (view: TareCaptureView, value: Int) in view.resetTracking(value) }
       Prop("forceMultiView") { (view: TareCaptureView, value: Bool) in view.setForceMultiView(value) }
       Prop("demoMode") { (view: TareCaptureView, value: Bool) in view.setDemoMode(value) }
+      Prop("cameraOnly") { (view: TareCaptureView, value: Bool) in view.setCameraOnly(value) }
     }
   }
 }
@@ -143,7 +144,7 @@ final class TareCaptureView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
   private let cloudNode = SCNNode()
   private var depthMode: DepthMode = DepthMode.lidarSupported ? .lidar : .multiView
   // Cross-file capture extensions can inspect the source without changing it.
-  var usesMeasuredSurfaceDepth: Bool { depthMode == .lidar }
+  var usesMeasuredSurfaceDepth: Bool { depthMode == .lidar && !demo.cameraOnly }
   private var depthBusy = false
   private var depthGeneration = 0 // Bumped on every clear so in-flight results cannot repaint old points.
   private var trackerStale = false
@@ -241,6 +242,15 @@ final class TareCaptureView: ExpoView, ARSessionDelegate, ARSCNViewDelegate {
     cloudNode.isHidden = value
     preview.debugOptions = value ? [] : [.showFeaturePoints]
     emit(value ? "First tap bare table beside the plate to set its height." : "Tap a cyan surface near the object to place the scan box.")
+  }
+  /// Debug: fit plates as a phone without LiDAR would (tracked plane plus the photo table
+  /// check, no measured surface points). LiDAR depth is still recorded, so the LiDAR check and
+  /// saved scans show what LiDAR measured on the same capture.
+  func setCameraOnly(_ value: Bool) {
+    guard value != demo.cameraOnly, DepthMode.lidarSupported else { return }
+    demo.cameraOnly = value; demo.reset()
+    emit(value ? "Camera-only plate fitting (LiDAR kept for the check). Tap bare table beside the plate."
+               : "LiDAR plate fitting. Tap bare table beside the plate.")
   }
   func setForceMultiView(_ value: Bool) {
     let mode: DepthMode = value || !DepthMode.lidarSupported ? .multiView : .lidar

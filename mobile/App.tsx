@@ -6,7 +6,7 @@ import { useFonts } from 'expo-font';
 import { StatusBar } from 'expo-status-bar';
 import { brand, Button, TareLogo } from './Brand';
 
-type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number }; meal?: Meal };
+type Demo = { stage: 'idle' | 'capturing' | 'done'; views: number; taps: number; coverage: number; tableSet?: boolean; tableOffsetMm?: number; tableCheckMm?: number; cameraOnly?: boolean; setupStep?: 'table' | 'plate' | 'capture'; coveredCellsByBand?: number[]; coverageCells?: boolean[][]; imageBuildFailures?: number; fitReady?: boolean; rejections?: Record<string, number>; fitting: boolean; spots: number; hint?: string; fitError?: string; rim?: { diameterMm: number; heightMm: number; support: number; lengthMm?: number; widthMm?: number }; lidar?: { diameterMm: number; heightMm: number }; heightOffsetMm?: number; hasPhoto?: boolean; photo?: { tiltDeg: number; sharpness: number; meanLuma: number; blurry: boolean; dim: boolean; ambientLumens?: number }; food?: Food; probe?: { running: boolean; done: number; total: number }; meal?: Meal };
 type Meal = { phase: 'off' | 'waitingStart' | 'eating' | 'endPhoto' | 'measuring' | 'done'; scale?: { name: string; simulated: boolean; grams?: number; steadyG?: number }; startG?: number; endG?: number; addedG: number; eatenG?: number; suggestDone: boolean; lifted: boolean; scanSpreadG: number; events: { type: 'added' | 'lifted'; grams?: number }[]; error?: string; result?: MealResult };
 type MealResult = { eatenG: number; kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; cleanPlate: boolean; unknownG: number; items: { label: string; eatenG: number; fractionLeft: number; kcalLow?: number; kcalHigh?: number; fatG?: number; proteinG?: number }[] };
 type FoodSource = 'on-device' | 'claude';
@@ -14,7 +14,7 @@ type Food = { phase: 'idle' | 'working' | 'done' | 'failed'; error?: string; sou
 type FoodItem = { label: string; category: string; confidence: number; color: string; points: number; alternatives?: string[]; corrected?: boolean; areaCm2?: number; lengthCm?: number; widthCm?: number; heightCm?: number; footprintHeightCorrected?: boolean; volumeCm3?: number; grams?: number; per100g?: Per100g };
 type Per100g = { kcalLow: number; kcalHigh: number; fatG: number; proteinG: number; carbsG: number; text: string; proxy?: boolean; assumedRange?: boolean };
 type Status = { demo?: Demo; message: string; tracking?: string; frames?: number; recording?: boolean; path?: string; region?: boolean; surfaces?: number; walls?: number; points?: number; saving?: boolean; overlays?: number; overlaysInView?: number; build?: string; depthMode?: 'lidar' | 'multiview'; lidarSupported?: boolean; cloudPoints?: number; tracks?: number };
-type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; onStatus: (event: { nativeEvent: Status }) => void };
+type CaptureProps = { style: object; recording: boolean; regionSize: number; captureWithoutBox: boolean; resetToken: number; forceMultiView: boolean; demoMode: boolean; cameraOnly: boolean; onStatus: (event: { nativeEvent: Status }) => void };
 const CaptureView = requireNativeViewManager<CaptureProps>('TareCapture');
 const capture = requireNativeModule<{ shareRecording(path: string): Promise<void>; latestRecording(): Promise<string | null>; demoFinish(): Promise<void>; demoReset(): Promise<void>; demoNudge(deltaMm: number): Promise<void>; demoAdjustTable(deltaMm: number): Promise<void>; demoIdentify(source: FoodSource): Promise<Food>; demoProbe(): Promise<void>; shareFoodScans(): Promise<void>; demoCorrect(index: number | null, label: string | null): Promise<Food>; mealStart(): Promise<void>; mealDone(): Promise<void>; mealPhoto(): Promise<void>; mealClean(): Promise<void>; simScale(action: 'bite' | 'add' | 'lift' | 'putBack'): Promise<void> }>('TareCapture');
 type Mode = 'demo' | 'rim' | 'scan';
@@ -34,6 +34,7 @@ export default function App() {
   const [captureWithoutBox, setCaptureWithoutBox] = useState(false);
   const [resetToken, setResetToken] = useState(0);
   const [forceMultiView, setForceMultiView] = useState(false);
+  const [cameraOnly, setCameraOnly] = useState(false);
   const [mode, setMode] = useState<Mode>('demo');
   useEffect(() => {
     capture.latestRecording().then(saved => { if (saved) setPath(saved); })
@@ -58,7 +59,7 @@ export default function App() {
       </View>
     </ImageBackground>
     <View style={styles.cameraFrame}>
-    <CaptureView style={styles.camera} recording={recording} regionSize={size} captureWithoutBox={captureWithoutBox} resetToken={resetToken} forceMultiView={forceMultiView} demoMode={mode === 'demo'} onStatus={({ nativeEvent: e }) => {
+    <CaptureView style={styles.camera} recording={recording} regionSize={size} captureWithoutBox={captureWithoutBox} resetToken={resetToken} forceMultiView={forceMultiView} demoMode={mode === 'demo'} cameraOnly={cameraOnly} onStatus={({ nativeEvent: e }) => {
       setStatus(e);
       if (e.region !== undefined) setRegion(e.region);
       if (e.recording !== undefined) setRecording(e.recording);
@@ -69,7 +70,10 @@ export default function App() {
     <ScrollView style={styles.controls} contentContainerStyle={styles.controlsContent} keyboardShouldPersistTaps="handled">
     <Text style={styles.eyebrow}>{mode === 'demo' ? (status.demo?.setupStep === 'table' ? '01 / SET THE TABLE SURFACE' : status.demo?.setupStep === 'plate' ? '02 / SELECT THE PLATE CENTER' : '03 / CAPTURE YOUR PLATE') : mode === 'rim' ? '02 / CHECK THE RIM' : '03 / RECORD A CAPTURE'}</Text>
     <Text accessibilityLiveRegion="polite" style={styles.headline}>{status.message}</Text>
-    {mode === 'demo' ? <DemoPanel demo={status.demo} lidar={status.depthMode === 'lidar'} /> : null}
+    {mode === 'demo' ? <>
+      <DemoPanel demo={status.demo} lidar={status.depthMode === 'lidar' && !status.demo?.cameraOnly} />
+      {status.lidarSupported ? <Button title={cameraOnly ? 'Debug: use LiDAR for plates' : 'Debug: fit plates without LiDAR'} disabled={!!status.demo?.fitting || status.demo?.stage === 'capturing'} onPress={() => setCameraOnly(!cameraOnly)} /> : null}
+    </> : null}
     {mode === 'rim' ? <RimTest disabled={status.tracking !== 'normal'} /> : null}
     {mode === 'scan' ? <>
     <Text style={styles.copy}>Tracking: {status.tracking || 'initializing'} · Surfaces: {status.surfaces || 0} · Frames: {status.frames || 0}</Text>
@@ -154,7 +158,8 @@ function DemoPanel({ demo, lidar }: { demo?: Demo; lidar: boolean }) {
     {ready && !approved ? <Button primary title="Use this plate & identify food" onPress={() => { setApproved(true); identifyThenProbe(source); }} /> : null}
     <Pressable accessibilityRole="button" accessibilityState={{ expanded: details }} onPress={() => setDetails(!details)} style={{ paddingVertical: 12 }}><Text style={styles.small}>{details ? 'HIDE SCAN DETAILS' : 'SHOW SCAN DETAILS'}</Text></Pressable>
     {details ? <View>
-    {demo.tableSet ? <Text style={styles.small}>Surface adjustment: {Math.round(demo.tableOffsetMm ?? 0)} mm</Text> : null}
+    {demo.cameraOnly ? <Text style={styles.small}>DEBUG: fitting without LiDAR; the LiDAR check below uses LiDAR's own surface.</Text> : null}
+    {demo.tableSet ? <Text style={styles.small}>Surface adjustment: {Math.round(demo.tableOffsetMm ?? 0)} mm{demo.tableCheckMm != null ? ` · photo table check moved it ${demo.tableCheckMm >= 0 ? '+' : ''}${demo.tableCheckMm.toFixed(1)} mm` : demo.cameraOnly && demo.stage === 'done' && !demo.fitting ? ' · photo table check: not enough table in view' : ''}</Text> : null}
     {!lidar && demo.tableSet ? <Text style={styles.small}>Point heights are estimated from the table and plate geometry, not measured food height.</Text> : null}
     <Text style={styles.small}>Last skipped view: {demo.hint ?? 'none'}{demo.rejections ? ` / ${Object.entries(demo.rejections).map(([reason, count]) => `${reason}: ${count}`).join(', ')}` : ''}</Text>
     {demo.stage !== 'idle' ? <Text style={styles.copy}>
