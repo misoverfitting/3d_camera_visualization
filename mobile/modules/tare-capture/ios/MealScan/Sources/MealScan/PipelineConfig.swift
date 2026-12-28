@@ -163,9 +163,13 @@ public struct PipelineConfig: Sendable {
     public var freeformRadiusSmoothing = 0.01
     public var freeformHeightSmoothing = 0.02
     /// The free-form outline replaces the fitted one only when its edge support is higher by
-    /// this much and it moved by at least this much somewhere. Source: initial guess.
+    /// this much and its outline moved by at least this much somewhere. Round and oval dishes
+    /// stay with the circle or superellipse: on real round dishes (Ilya's seven, Morgan's bowl
+    /// of 2026-12-28) the free-form outline moved 1-7 mm, mostly noise such as a 6 mm dent with
+    /// a 9 mm bump in the rim height, and it hid the LiDAR check, which needs a round rim.
+    /// Dishes that need it move far more (simulated rounded triangle 68 mm, egg 26 mm).
     public var freeformSupportMargin = 0.02
-    public var freeformMinChangeM = 0.002
+    public var freeformMinChangeM = 0.012
     /// Coarse outline search: center step, half-length step, rotation step, the length:width
     /// ratios tried (1 = square), and the corner exponent tried. Refinement frees all of them.
     /// Source: initial guess, sized to keep the search near the circle vote's cost.
@@ -234,6 +238,13 @@ public struct PipelineConfig: Sendable {
     /// and not lie at either end of it; otherwise the table has too little texture to tell.
     /// Source: Ilya's scans, whose clearest-to-faintest minima are 0.72 to 0.94.
     public var maxMinimumFraction = 0.97
+    /// The ring is scored in this many sectors with an equal vote each; at least
+    /// `minAgreeingSectors` must have their own best height within `sectorAgreementM` of the
+    /// answer. Source: Ilya's scans have 4-6 of 8 within 6 mm; Morgan's cluttered empty bowl 3.
+    public var sectors = 8
+    public var minSectorPoints = 40
+    public var minAgreeingSectors = 3
+    public var sectorAgreementM = 0.008
     public init() {}
   }
 

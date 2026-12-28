@@ -19,6 +19,9 @@ public enum TableHeightCheck {
     /// How far the real table is above the tracked plane (negative: below).
     public var offsetM: Double
     public var pointsUsed: Int
+    /// Sectors of the ring scored, and how many have their own best height near the answer.
+    public var sectorsUsed = 0
+    public var sectorsAgreeing = 0
     /// Best score over the median score across the range (lower is a clearer minimum).
     public var minimumFraction: Double
     public var scores: [(heightM: Double, score: Double)]
@@ -89,7 +92,8 @@ public enum TableHeightCheck {
     for row in samples { for i in 0..<(nV * nP) where row[i].isNaN { seen[i] = false } }
     let kept = (0..<nP).filter { pi in (0..<nV).filter { seen[$0 * nP + pi] }.count >= config.minViews }
     guard kept.count >= config.minPoints else { return nil }
-    let scores = samples.map { row -> Double in
+    // Each kept point's spread across photos, per height.
+    let spreads = samples.map { row -> [Double] in
       // Normalize each photo over its kept samples (exposure differs between photos).
       var mean = [Double](repeating: 0, count: nV), sd = [Double](repeating: 1, count: nV)
       for vi in 0..<nV {
@@ -99,18 +103,34 @@ public enum TableHeightCheck {
         mean[vi] = m
         sd[vi] = max(1e-6, (values.map { ($0 - m) * ($0 - m) }.reduce(0, +) / Double(values.count)).squareRoot())
       }
-      var total = 0.0
-      for pi in kept {
+      return kept.map { pi in
         var sum = 0.0, sum2 = 0.0, n = 0.0
         for vi in 0..<nV where seen[vi * nP + pi] {
           // Clamped, so glare or a stray object in one photo cannot dominate.
           let z = min(3, max(-3, (Double(row[vi * nP + pi]) - mean[vi]) / sd[vi]))
           sum += z; sum2 += z * z; n += 1
         }
-        total += sum2 / n - (sum / n) * (sum / n)
+        return sum2 / n - (sum / n) * (sum / n)
       }
-      return total / Double(kept.count)
     }
+    // The ring is scored in sectors round the dish, each scaled by its own median and given an
+    // equal vote. Something standing on the table in one sector (a phone, a box) has its own
+    // sharp minimum at the wrong height, and in a plain average it can outvote the rest:
+    // Morgan's empty bowl of 2026-12-28 read 21 mm high that way, LiDAR 5 mm.
+    let sectorOf = kept.map { pi -> Int in
+      let a = (Double(pi) * golden).truncatingRemainder(dividingBy: 2 * .pi)
+      return min(config.sectors - 1, Int(a / (2 * .pi) * Double(config.sectors)))
+    }
+    var sectorCurves: [[Double]] = []
+    for sector in 0..<config.sectors {
+      let members = sectorOf.indices.filter { sectorOf[$0] == sector }
+      guard members.count >= config.minSectorPoints else { continue }
+      let curve = spreads.map { row in members.reduce(0.0) { $0 + row[$1] } / Double(members.count) }
+      let median = curve.sorted()[curve.count / 2]
+      if median > 0 { sectorCurves.append(curve.map { $0 / median }) }
+    }
+    guard sectorCurves.count >= config.minAgreeingSectors else { return nil }
+    let scores = heights.indices.map { hi in sectorCurves.reduce(0.0) { $0 + $1[hi] } / Double(sectorCurves.count) }
     guard let best = scores.indices.min(by: { scores[$0] < scores[$1] }) else { return nil }
     let median = scores.sorted()[scores.count / 2]
     let fraction = median > 0 ? scores[best] / median : 1
@@ -118,8 +138,15 @@ public enum TableHeightCheck {
     let a = scores[best - 1], b = scores[best], c = scores[best + 1]
     let denominator = a - 2 * b + c
     let offset = heights[best] + (denominator > 0 ? 0.5 * (a - c) / denominator * config.stepM : 0)
-    return Result(offsetM: offset, pointsUsed: kept.count, minimumFraction: fraction,
-                  scores: zip(heights, scores).map { ($0, $1) })
+    // Enough sectors must have their own best height near the answer; otherwise the ring holds
+    // different surfaces (a stool top and the floor, a table edge) or no usable texture.
+    let agreeing = sectorCurves.filter { curve in
+      let own = curve.indices.min(by: { curve[$0] < curve[$1] })!
+      return abs(heights[own] - offset) <= config.sectorAgreementM
+    }.count
+    guard agreeing >= config.minAgreeingSectors else { return nil }
+    return Result(offsetM: offset, pointsUsed: kept.count, sectorsUsed: sectorCurves.count, sectorsAgreeing: agreeing,
+                  minimumFraction: fraction, scores: zip(heights, scores).map { ($0, $1) })
   }
 
   /// The table plane moved to the measured table, and the rim with its height re-measured
