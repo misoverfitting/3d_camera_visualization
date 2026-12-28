@@ -120,6 +120,52 @@ public struct PipelineConfig: Sendable {
     /// The non-round outline replaces the circle only when its edge support is higher by
     /// this much, so round plates keep the circle. Source: initial guess.
     public var nonRoundSupportMargin = 0.04
+    /// Free the fitted circle or superellipse into any shape (EdgeRimFreeform.swift): radii
+    /// and rim heights at `freeformNodes` angles, refined in passes of narrowing range.
+    /// Source: pub baskets, boards and straight-sided square plates (2026-12-23).
+    public var fitFreeform = true
+    public var freeformNodes = 72
+    public struct FreeformPass: Sendable {
+      public var rangeM: Double, stepM: Double, heightRangeM: Double, heightStepM: Double
+      /// Score added per millimetre outward, so of two edges the outer one (the rim, not the
+      /// plate's well) wins; and the smoothing cost for this pass if not the usual one.
+      public var outwardBiasPerMm: Double, radiusSmoothing: Double?
+      public init(rangeM: Double, stepM: Double, heightRangeM: Double, heightStepM: Double,
+                  outwardBiasPerMm: Double = 0, radiusSmoothing: Double? = nil) {
+        self.rangeM = rangeM; self.stepM = stepM; self.heightRangeM = heightRangeM; self.heightStepM = heightStepM
+        self.outwardBiasPerMm = outwardBiasPerMm; self.radiusSmoothing = radiusSmoothing
+      }
+    }
+    /// The widest pass reaches 4 cm: a plate's well is about a fifth of the way in from the rim.
+    public var freeformPasses = [
+      FreeformPass(rangeM: 0.04, stepM: 0.002, heightRangeM: 0.006, heightStepM: 0.003, outwardBiasPerMm: 0.003, radiusSmoothing: 0.004),
+      FreeformPass(rangeM: 0.012, stepM: 0.0015, heightRangeM: 0.006, heightStepM: 0.003),
+      FreeformPass(rangeM: 0.004, stepM: 0.0005, heightRangeM: 0.004, heightStepM: 0.002),
+      FreeformPass(rangeM: 0.0015, stepM: 0.00025, heightRangeM: 0.002, heightStepM: 0.001),
+    ]
+    /// The widest pass repeats (up to this many times) while some node still moves by half
+    /// its range or more. Source: a rounded triangle started 7 cm off from its superellipse.
+    public var freeformWidestPassRepeats = 4
+    /// How far the free-form outline may move from the fitted one, and its rim height.
+    /// Source: initial guess; wider let it wander onto cups and the table edge (field scan).
+    public var freeformMaxDeviationM = 0.08
+    public var freeformMaxHeightChangeM = 0.01
+    /// No part of a free-form rim lies lower than this above the table, so it cannot settle on
+    /// table-level edges. Source: plate and board rims are 1 cm or more; margin for thin trays.
+    public var freeformMinRimHeightM = 0.006
+    /// Dishes are convex or nearly so: a free-form outline whose area is less than this
+    /// fraction of its convex hull's has followed clutter, and the fitted outline is kept.
+    /// Source: on the field scan of 2026-12-18 the outline wandered round cups (solidity
+    /// 0.91); a rounded triangle with slightly hollow sides is 0.97.
+    public var freeformMinSolidity = 0.95
+    /// Cost per millimetre that neighboring nodes move differently, against an edge score of
+    /// 0 to 1 per node. Source: initial guess.
+    public var freeformRadiusSmoothing = 0.01
+    public var freeformHeightSmoothing = 0.02
+    /// The free-form outline replaces the fitted one only when its edge support is higher by
+    /// this much and it moved by at least this much somewhere. Source: initial guess.
+    public var freeformSupportMargin = 0.02
+    public var freeformMinChangeM = 0.002
     /// Coarse outline search: center step, half-length step, rotation step, the length:width
     /// ratios tried (1 = square), and the corner exponent tried. Refinement frees all of them.
     /// Source: initial guess, sized to keep the search near the circle vote's cost.
@@ -170,12 +216,34 @@ public struct PipelineConfig: Sendable {
     public init() {}
   }
 
+  /// Where the table really is, from the orbit photos (TableHeightCheck.swift).
+  public struct TableCheck: Sendable {
+    /// Heights tried either side of the tracked table plane, and the step. Source: on Ilya's
+    /// non-LiDAR scans (2026-12-22) the tracked plane was 5-19 mm off.
+    public var rangeM = 0.04
+    public var stepM = 0.002
+    /// Table points sampled in a ring around the dish, from `innerGapM` to `outerGapM`
+    /// beyond the rim. Source: initial guess; clear of the dish's foot and shadow.
+    public var points = 4000
+    public var innerGapM = 0.03
+    public var outerGapM = 0.16
+    /// A point counts only where at least this many photos see it at every height tried.
+    public var minViews = 5
+    public var minPoints = 300
+    /// The best height must score at most this fraction of the median score over the range,
+    /// and not lie at either end of it; otherwise the table has too little texture to tell.
+    /// Source: Ilya's scans, whose clearest-to-faintest minima are 0.72 to 0.94.
+    public var maxMinimumFraction = 0.97
+    public init() {}
+  }
+
   public var keyframes = Keyframes()
   public var rim = Rim()
   public var lidar = Lidar()
   public var orbit = Orbit()
   public var edgeRim = EdgeRim()
   public var probe = Probe()
+  public var tableCheck = TableCheck()
 
   public init() {}
 }

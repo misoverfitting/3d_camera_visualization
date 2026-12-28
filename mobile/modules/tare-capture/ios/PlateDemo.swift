@@ -33,6 +33,10 @@ final class PlateDemo {
   var table: Plane?
   var tableMarkerWorld: SIMD3<Double>?
   var tableOffsetM = 0.0
+  /// How far the photo check moved the table plane to the real table (camera-only phones).
+  var tableCheckM: Double?
+  /// Debug switch (LiDAR phones): fit as a camera-only phone. Survives restarts.
+  var cameraOnly = false
   var taps: [SIMD3<Double>] = []
   var selector: OrbitSelector?
   var views: [EdgeView] = []
@@ -72,7 +76,7 @@ final class PlateDemo {
   var seed: SIMD3<Double>? { taps.isEmpty ? nil : taps.reduce(.zero, +) / Double(taps.count) }
 
   func reset() {
-    stage = .idle; table = nil; tableMarkerWorld = nil; tableOffsetM = 0; taps = []; selector = nil; views = []; lastPose = nil; hint = nil
+    stage = .idle; table = nil; tableMarkerWorld = nil; tableOffsetM = 0; tableCheckM = nil; taps = []; selector = nil; views = []; lastPose = nil; hint = nil
     fit = nil; fitError = nil; spots = []; lidar = nil; fittedViews = 0; finalPending = false; generation += 1
     photo = nil; orbit = []; food = FoodState(); meal = MealState(); probe.stop()
     building = 0; finishRequested = false; imageBuildFailures = 0; rejectionCounts = [:]
@@ -85,6 +89,8 @@ final class PlateDemo {
                               "coverage": selector?.coverage ?? 0, "fitting": fitting, "spots": spots.count]
     out["tableSet"] = table != nil
     out["tableOffsetMm"] = tableOffsetM * 1000
+    if let tableCheckM { out["tableCheckMm"] = tableCheckM * 1000 }
+    if cameraOnly { out["cameraOnly"] = true }
     out["setupStep"] = table == nil ? "table" : (stage == .idle ? "plate" : "capture")
     out["coveredCellsByBand"] = selector?.coveredCellsByBand ?? []
     out["rejections"] = rejectionCounts
@@ -300,12 +306,23 @@ extension TareCaptureView {
     let useMeasuredSurface = usesMeasuredSurfaceDepth
     let cloudSnapshot = { [cloud] in cloud.points(minCount: 3) }
     demo.fitQueue.async { [weak self, depthQueue] in
-      let result = EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed)
+      let trackedTable = table
+      var table = table
+      var result = EdgeRimFitter().fit(views, tablePlane: table, seedWorld: seed)
+      // Without LiDAR the tracked table plane can be a centimetre or two off, and every height
+      // with it; the orbit photos show where the table really is.
+      var tableCheck: TableHeightCheck.Result?
+      if final, !useMeasuredSurface, case .success(var fit) = result,
+         let check = TableHeightCheck.measure(views, tablePlane: table, rim: fit.rim) {
+        (table, fit.rim) = TableHeightCheck.corrected(tablePlane: table, rim: fit.rim, by: check)
+        result = .success(fit)
+        tableCheck = check
+      }
       let rim = try? result.get().rim
       let supported = ((try? result.get().edgeSupport) ?? 0) >= minSupport
       // The LiDAR reference fits a circle: skip it for square and oval dishes.
       let lidar = final ? rim.flatMap { rim in rim.isRound ? rim : nil }.flatMap { rim in
-        LidarRimReference().estimate(keyframes: views.map(\.keyframe), tablePlane: table,
+        LidarRimReference().estimate(keyframes: views.map(\.keyframe), tablePlane: trackedTable,
                                      approximateCenterWorld: rim.centerWorld, searchRadiusM: rim.radiusM * 1.3 + 0.03)
       } : nil
       depthQueue.async {
@@ -314,6 +331,11 @@ extension TareCaptureView {
         DispatchQueue.main.async {
           guard let self, generation == self.demo.generation else { return }
           self.demo.fitting = false
+          if let tableCheck {
+            self.demo.table = table
+            self.demo.tableMarkerWorld = self.demo.tableMarkerWorld.map { $0 + tableCheck.offsetM * table.normalWorld }
+            self.demo.tableCheckM = (self.demo.tableCheckM ?? 0) + tableCheck.offsetM
+          }
           switch result {
           case .success(let fit):
             self.demo.fit = fit

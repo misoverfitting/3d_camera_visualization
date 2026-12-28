@@ -128,7 +128,9 @@ enum FoodScanLog {
   ///   orbit/depth-<i>.f32     LiDAR depth in meters, little-endian float32, row-major
   ///   orbit/confidence-<i>.u8 ARKit confidence 0-2 per depth pixel
   /// The rim as saved in geometry.json and orbit.json. Non-round rims add their outline:
-  /// a superellipse in the table plane (MealScan `RimOutline`); `radiusM` is then the
+  /// a superellipse in the table plane (MealScan `RimOutline`), or for any other shape also
+  /// `radiiM` (distance from the center at equally spaced table-plane angles from 0) and
+  /// `risesM` (rim height above `heightM` at those angles); `radiusM` is then the
   /// circumscribed radius.
   static func rimJSON(_ rim: RimEstimate) -> [String: Any] {
     var json: [String: Any] = ["center": [rim.centerWorld.x, rim.centerWorld.y, rim.centerWorld.z],
@@ -137,12 +139,18 @@ enum FoodScanLog {
       json["outline"] = ["halfLengthM": o.halfLengthM, "halfWidthM": o.halfWidthM, "rotationRad": o.rotationRad,
                          "exponent": o.exponent, "areaM2": o.areaM2,
                          "riseAlongLengthM": o.riseAlongLengthM, "riseAlongWidthM": o.riseAlongWidthM, "riseExponent": o.riseExponent]
+      if let radii = o.radiiM {
+        var outline = json["outline"] as! [String: Any]
+        outline["radiiM"] = radii
+        if let rises = o.risesM { outline["risesM"] = rises }
+        json["outline"] = outline
+      }
     }
     return json
   }
 
   static func saveOrbit(folder name: String, frames: [OrbitFrame], table: Plane, rim: RimEstimate,
-                        lidarRim: RimReference?, surfaceHeightM: Double) {
+                        lidarRim: RimReference?, surfaceHeightM: Double, tableCheckM: Double? = nil, cameraOnly: Bool = false) {
     let folder = root.appendingPathComponent(name, isDirectory: true).appendingPathComponent("orbit", isDirectory: true)
     guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else { return }
     func matrix(_ m: simd_double4x4) -> [Double] { (0..<4).flatMap { c in (0..<4).map { r in m[c][r] } } }
@@ -176,6 +184,11 @@ enum FoodScanLog {
       "rim": rimJSON(rim),
       "surfaceHeightM": surfaceHeightM,
     ]
+    // The table plane above was moved this far from the tracked one by the photo check
+    // (MealScan TableHeightCheck); the tracked plane is `table` minus this along its normal.
+    if let tableCheckM { json["tableCheckM"] = tableCheckM }
+    // LiDAR phone fitting as camera-only (debug switch); depth was still recorded.
+    if cameraOnly { json["cameraOnlyDebug"] = true }
     // Camera-only rim against the LiDAR rim on the same capture (tare_impl.md §4 validation).
     // The LiDAR reference fits a circle, so it only checks round rims.
     if let lidarRim, rim.isRound {
